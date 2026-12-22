@@ -1,0 +1,25 @@
+{
+  "minutes_between_company_board_checks": 60,
+  "minutes_between_workday_checks": 120,
+  "keep_days": 14,
+  "min_salary": 80000,
+  "max_company_boards_per_portal": 2000,
+  "extra_boards": {
+    "greenhouse": [],
+    "lever": [],
+    "ashby": [],
+    "workable": []
+  },
+  "workday_searches": [
+    "new grad software",
+    "2027 graduate engineer"
+  ],
+  "amazon_searches": [
+    "software engineer university graduate",
+    "software development engineer I",
+    "machine learning engineer graduate",
+    "data engineer I",
+    "business intelligence engineer I"
+  ],
+  "avoid_companies": []
+}

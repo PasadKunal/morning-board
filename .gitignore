@@ -1,0 +1,5 @@
+site/
+data/
+__pycache__/
+my-applied-jobs.json
+morning-board-backup.json
