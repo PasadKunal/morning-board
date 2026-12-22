@@ -57,6 +57,7 @@ def loc_class(loc):
     if US_WORD.search(loc): return "us"
     if F_COUNTRY.search(loc): return "foreign"
     if US_STATE.search(loc): return "us"
+    if US_CA.search(loc) and not re.search(r"Toronto|Vancouver|Montr|Ottawa|Calgary|Waterloo|\b(ON|BC|QC|AB)\b", loc): return "us"   # Dublin, CA is in California
     if F_CITY.search(loc): return "foreign"
     if US_CA.search(loc) or US_CITY.search(loc): return "us"
     return "unclear"
