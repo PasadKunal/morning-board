@@ -50,8 +50,8 @@ US_WORD = re.compile(r"\b(United States|USA|U\.S\.A?\.?|US)\b|\bUS-")
 US_STATE = re.compile(rf"\b({STATES})\b|(?:^|[\s,(/-])({ABBR})(?=$|[\s,)/;-])")
 US_CA = re.compile(r"(?:^|[\s,(/-])CA(?=$|[\s,)/;-])")
 US_CITY = re.compile(r"\b(San Francisco|SF|Bay Area|New York|NYC|Seattle|Boston|Chicago|Austin|Los Angeles|San Jose|San Diego|Palo Alto|Mountain View|Sunnyvale|Santa Clara|Menlo Park|Redwood City|San Mateo|Denver|Boulder|Atlanta|Dallas|Houston|Miami|Philadelphia|Pittsburgh|Brooklyn|Manhattan|Silicon Valley|Bellevue|Redmond|Irvine|Raleigh|Charlotte|Nashville|Phoenix|Detroit|Minneapolis|Salt Lake City|Jersey City|Plano|Foster City|South San Francisco|Santa Monica|Cupertino|Oakland|Berkeley|Hoboken)\b", re.I)
-F_COUNTRY = re.compile(r"\b(Canada|(?<!New )Mexico|Brazil|Argentina|Colombia|Chile|Peru|Costa Rica|United Kingdom|UK|England|Scotland|Ireland|France|Germany|Spain|Portugal|Italy|Netherlands|Belgium|Switzerland|Austria|Sweden|Norway|Denmark|Finland|Poland|Czech(ia| Republic)|Romania|Hungary|Bulgaria|Serbia|Croatia|Greece|Turkey|T[üu]rkiye|Ukraine|Estonia|Latvia|Lithuania|Israel|UAE|United Arab Emirates|Saudi Arabia|Qatar|Egypt|Nigeria|Kenya|South Africa|India|Pakistan|Bangladesh|Sri Lanka|China|Hong Kong|Taiwan|Japan|South Korea|Korea|Singapore|Malaysia|Thailand|Vietnam|Philippines|Indonesia|Australia|New Zealand|EMEA|APAC|LATAM|Europe|Ontario|Quebec|Qu[ée]bec|British Columbia|Alberta|Luxembourg|Cyprus|Armenia|Uruguay)\b", re.I)
-F_CITY = re.compile(r"\b(London|Paris|Dublin|Berlin|Munich|M[üu]nchen|Hamburg|Amsterdam|Madrid|Barcelona|Lisbon|Milan|Rome|Zurich|Z[üu]rich|Geneva|Vienna|Stockholm|Copenhagen|Oslo|Helsinki|Warsaw|Krak[oó]w|Prague|Budapest|Bucharest|Belgrade|Sofia|Athens|Istanbul|Tel Aviv|Dubai|Abu Dhabi|Cairo|Bangalore|Bengaluru|Hyderabad|Pune|Mumbai|Chennai|Gurgaon|Gurugram|Noida|Delhi|Beijing|Shanghai|Shenzhen|Hangzhou|Taipei|Tokyo|Osaka|Seoul|Kuala Lumpur|Bangkok|Hanoi|Ho Chi Minh|Manila|Jakarta|Sydney|Melbourne|Brisbane|Auckland|Toronto|Vancouver|Montr[ée]al|Ottawa|Calgary|Waterloo|S[ãa]o Paulo|Buenos Aires|Bogot[áa]|Mexico City|Guadalajara|Manchester|Edinburgh|Cambridge|Bristol|Belfast|Cork)\b", re.I)
+F_COUNTRY = re.compile(r"\b(Canada|(?<!New )Mexico|Brazil|Argentina|Colombia|Chile|Peru|Costa Rica|United Kingdom|UK|England|Scotland|Ireland|France|Germany|Spain|Portugal|Italy|Netherlands|Belgium|Switzerland|Austria|Sweden|Norway|Denmark|Finland|Poland|Czech(ia| Republic)|Romania|Hungary|Bulgaria|Serbia|Croatia|Greece|Turkey|T[üu]rkiye|Ukraine|Estonia|Latvia|Lithuania|Israel|UAE|United Arab Emirates|Saudi Arabia|Qatar|Egypt|Nigeria|Kenya|South Africa|India|Pakistan|Bangladesh|Sri Lanka|China|Hong Kong|Taiwan|Japan|South Korea|Korea|Singapore|Malaysia|Thailand|Vietnam|Philippines|Indonesia|Australia|New Zealand|EMEA|APAC|LATAM|Europe|Ontario|Quebec|Qu[ée]bec|British Columbia|Alberta|Luxembourg|Cyprus|Armenia|Uruguay|Slovakia|Slovenia|Lebanon|Dominican Republic|Ecuador|Guatemala|Panama|Jordan|Morocco|Tunisia|Ghana|Nepal|Kazakhstan|Georgia, Tbilisi|Malta|Iceland|Moldova|Belarus|Russia|Karnataka|Maharashtra|Telangana|Tamil Nadu)\b", re.I)
+F_CITY = re.compile(r"\b(London|Paris|Dublin|Berlin|Munich|M[üu]nchen|Hamburg|Amsterdam|Madrid|Barcelona|Lisbon|Milan|Rome|Zurich|Z[üu]rich|Geneva|Vienna|Stockholm|Copenhagen|Oslo|Helsinki|Warsaw|Krak[oó]w|Prague|Budapest|Bucharest|Belgrade|Sofia|Athens|Istanbul|Tel Aviv|Dubai|Abu Dhabi|Cairo|Bangalore|Bengaluru|Hyderabad|Pune|Mumbai|Chennai|Gurgaon|Gurugram|Noida|Delhi|Beijing|Shanghai|Shenzhen|Hangzhou|Taipei|Tokyo|Osaka|Seoul|Kuala Lumpur|Bangkok|Hanoi|Ho Chi Minh|Manila|Jakarta|Sydney|Melbourne|Brisbane|Auckland|Toronto|Vancouver|Montr[ée]al|Ottawa|Calgary|Waterloo|S[ãa]o Paulo|Buenos Aires|Bogot[áa]|Mexico City|Guadalajara|Manchester|Edinburgh|Cambridge|Bristol|Belfast|Cork|Vilnius|Kaunas|Riga|Tallinn|Wroc[łl]aw|Gda[nń]sk|Porto|Bratislava|Ko[sš]ice|Brno|Beirut|Cluj|Riyadh|Doha|Lagos|Nairobi|Cape Town|Johannesburg|Medell[ií]n|Santiago|Lima|Monterrey|Kolkata|Ahmedabad|Kochi|Coimbatore|Frankfurt|Stuttgart|Cologne|Leeds|Glasgow|Rotterdam|Eindhoven|Antwerp|Brussels|Lyon|Toulouse|Valencia|M[áa]laga)\b", re.I)
 
 def loc_class(loc):
     if US_WORD.search(loc): return "us"
@@ -64,7 +64,7 @@ def loc_class(loc):
 def us_check(locs):
     c = [loc_class(l) for l in locs if l]
     if "us" in c: return "us"
-    if c and all(x == "foreign" for x in c): return "foreign"
+    if "foreign" in c: return "foreign"
     return "unclear"
 
 def to_text(h):
@@ -177,6 +177,7 @@ def assess(job, cfg):
         out["flags"].append("Description not read: check citizenship, sponsorship and start date")
         return out
 
+    d = re.sub(r"(?i)[^.\n]*sponsor[^.\n]*export licen[sc]e[^.\n]*", " Mentions export control. ", d)
     q = _find(CITIZEN, d)
     if q: return drop("US citizenship or US-person status required", q)
     q = _find(CLEAR, d)

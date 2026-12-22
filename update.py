@@ -25,17 +25,22 @@ def log(*a): print(datetime.now().strftime("%m-%d %H:%M:%S"), *a, flush=True)
 class Gone(Exception): pass
 class Blocked(Exception): pass
 _gate, _gl = {}, threading.Lock()
+PACE = {"boards-api.greenhouse.io": 0.4}   # seconds between requests, for hosts that limit how fast they are read
 
 def fetch(url, body=None, timeout=30, tries=2):
     """Polite GET/POST: at most 4 at a time per host, and a host that says 'slow down' is left alone for an hour."""
     host = urlsplit(url).netloc
-    with _gl: g = _gate.setdefault(host, {"sem": threading.Semaphore(4), "until": 0})
+    with _gl: g = _gate.setdefault(host, {"sem": threading.Semaphore(4), "until": 0, "slot": 0})
     if g["until"] > time.time(): raise Blocked(host + " asked us to slow down")
     h = {"User-Agent": UA, "Accept": "application/json, text/plain, */*", "Accept-Encoding": "gzip"}
     data = None
     if body is not None: data = json.dumps(body).encode(); h["Content-Type"] = "application/json"
     for n in range(tries):
         try:
+            if host in PACE:
+                with _gl: t = g["slot"] = max(time.time(), g["slot"] + PACE[host])
+                time.sleep(max(0, t - time.time()))
+                if g["until"] > time.time(): raise Blocked(host + " asked us to slow down")
             with g["sem"]:
                 with urllib.request.urlopen(urllib.request.Request(url, data, h), timeout=timeout, context=SSL) as r:
                     b = r.read(); enc = r.headers.get("Content-Encoding")
@@ -118,7 +123,7 @@ def speedyapply(path):
             c = cells(l) if l.startswith("| <a") else []
             m = re.fullmatch(r"(\d+)d", c[-1]) if len(c) >= 5 else None
             u = re.search(r'href="([^"]+)"', c[-2]) if m else None
-            if u: out.append(J("SpeedyApply", strip_md(c[0]), strip_md(c[1]), u[1], [strip_md(c[2])], day(datetime.fromtimestamp(time.time() - int(m[1]) * DAY).strftime("%Y-%m-%d")), salary_text=strip_md(c[3]) if len(c) == 6 else None))
+            if u: out.append(J("SpeedyApply", strip_md(c[0]), strip_md(c[1]), u[1], [strip_md(c[2])], day(datetime.fromtimestamp(time.time() - int(m[1]) * DAY).strftime("%Y-%m-%d"))))   # its salary column is an estimate, so it is not used
         return out
     return run
 def jobright(path):
@@ -306,13 +311,15 @@ def run_feeds():
 def pick_boards(portal):
     b = dict(BOARDS[portal])
     for x in CFG["extra_boards"].get(portal, []): b[x] = time.time()
-    return sorted(b, key=b.get, reverse=True)[:CFG["max_company_boards_per_portal"]]
+    names = sorted(b, key=b.get, reverse=True)[:CFG["max_company_boards_per_portal"]]
+    skipped = set(json.loads(DB.meta("skipped:" + portal) or "[]"))   # not reached last time, so they go first
+    return sorted(names, key=lambda n: n not in skipped)
 
 def run_boards(portals):
     new = 0
     for portal in portals:
         names = pick_boards(portal); STATE["phase"] = f"Checking {len(names):,} company boards on {portal.title()}"
-        ok = bad = found = 0; last = ""
+        ok = bad = found = 0; last = ""; skipped = []
         fn = workday_board if portal == "workday" else (lambda b, p=portal: board(p, b))
         with cf.ThreadPoolExecutor(8) as ex:
             futs = {ex.submit(fn, b): b for b in names}
@@ -320,13 +327,15 @@ def run_boards(portals):
                 b = futs.pop(f)
                 try: jobs = f.result()
                 except Gone: continue      # company closed or moved its board
+                except Blocked: skipped.append(b); continue
                 except Exception as e: bad += 1; last = str(e); continue
                 ok += 1; found += len(jobs)
                 try: new += ingest(jobs)
                 except Exception: log("ingest", portal, b, traceback.format_exc())
                 if portal != "workday": mark_closed(portal, b, {j["ref"][2].lower() for j in jobs})
+        DB.meta("skipped:" + portal, json.dumps(skipped))
         good = ok > 0 and bad <= ok
-        DB.health(f"{portal.title()} company boards", good, found, f"{ok:,} boards read" + (f", {bad:,} failed ({last})" if bad else ""))
+        DB.health(f"{portal.title()} company boards", good, found, f"{ok:,} boards read" + (f", {bad:,} failed ({last})" if bad else "") + (f", {len(skipped):,} left for the next round (the site limits speed)" if skipped else ""))
     return new
 
 def mark_closed(portal, b, ids):
