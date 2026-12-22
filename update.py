@@ -348,7 +348,7 @@ def run_details():
     """Open each promising posting: read the description, confirm it is still up. Re-check daily."""
     now = time.time()
     rows = [r for r in DB.q("SELECT * FROM jobs WHERE ref IS NOT NULL AND (live IS NULL OR live=1) AND posted>? AND status!='hidden' ORDER BY posted DESC", now - CFG["keep_days"] * DAY)
-            if (not r["descr"] and r["tried"] < now - 6 * 3600) or (r["descr"] and max(r["tried"], r["checked"], r["first_seen"]) < now - DAY)]
+            if (not r["descr"] and r["tried"] < now - 600) or (r["descr"] and max(r["tried"], r["checked"], r["first_seen"]) < now - DAY)]
     rows = [r for r in rows if r["descr"] is None or json.loads(r["verdict"])["bucket"] != "filtered"]
     if rows: STATE["phase"] = f"Reading {len(rows):,} job descriptions"
     def one(r):
@@ -359,6 +359,7 @@ def run_details():
             if j["locations"]: up["locations"] = json.dumps(j["locations"])
             if j.get("salary_text"): up["salary_text"] = j["salary_text"]
         except Gone: up.update(live=0, checked=time.time())
+        except Blocked: return      # not read, so try again next run
         except Exception: pass
         with DB.tx() as c:
             c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), r["id"]))
