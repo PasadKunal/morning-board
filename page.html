@@ -9,18 +9,18 @@ h1{font-size:24px;margin:0}h2{font-size:14px;color:var(--mute);margin:26px 0 8px
 button{cursor:pointer}button:hover{border-color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 12px}nav button[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
 .filters{display:flex;flex-wrap:wrap;gap:8px}.filters input{flex:1 1 200px}
-.job{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 16px;margin-bottom:8px;display:grid;grid-template-columns:56px 1fr auto;gap:4px 14px}
+.job{grid-template-rows:auto 1fr;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 16px;margin-bottom:8px;display:grid;grid-template-columns:56px 1fr auto;gap:4px 14px}
 .score{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3}.score small{display:block;font-size:11px;font-weight:400;color:var(--mute)}.hi{color:var(--accent)}
 .t{font-weight:600;font-size:16px;color:inherit;text-decoration:none;overflow-wrap:anywhere}.t:hover{text-decoration:underline}
 .tags{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}.tag{font-size:12px;border-radius:5px;padding:1px 7px;background:var(--soft)}.tag.w{background:var(--warnbg);color:var(--warn)}
-.act{display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:150px}.apply{background:var(--accent);color:var(--on);border-radius:7px;padding:6px 11px;text-align:center;text-decoration:none;font-weight:600}
+.act{grid-column:3;grid-row:1/3;display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:150px}.apply{background:var(--accent);color:var(--on);border-radius:7px;padding:6px 11px;text-align:center;text-decoration:none;font-weight:600}
 .tick{display:flex;gap:7px;align-items:center;justify-content:center;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:6px 10px;white-space:nowrap}.tick input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:92vw;background:var(--ink);color:var(--bg);border-radius:9px;padding:10px 16px;box-shadow:0 4px 18px #0005}#toast button{margin-left:10px}#toast button{color:var(--ink)}
-.act div{display:flex;gap:6px}.act div button{flex:1;padding:4px 8px;font-size:13px}details{grid-column:2/4;font-size:13px;color:var(--mute)}summary{cursor:pointer}details a{color:var(--accent);overflow-wrap:anywhere}
+.act div{display:flex;gap:6px}.act div button{flex:1;padding:4px 8px;font-size:13px}details{grid-column:2;font-size:13px;color:var(--mute)}summary{cursor:pointer}details a{color:var(--accent);overflow-wrap:anywhere}
 .bad{color:var(--bad)}.new{color:var(--accent);font-weight:600}.empty{padding:40px;text-align:center;color:var(--mute)}
 table{border-collapse:collapse;font-size:13px;width:100%}td{border-top:1px solid var(--line);padding:5px 8px 5px 0;vertical-align:top}.links a{color:var(--accent);margin-right:14px;display:inline-block}
 section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
-@media(max-width:640px){.job{grid-template-columns:44px 1fr}.act{grid-column:1/3;flex-direction:row}.act>*{flex:1}details{grid-column:1/3}}
+@media(max-width:640px){.job{grid-template-rows:none;grid-template-columns:44px 1fr}.act{grid-column:1/3;grid-row:auto;flex-direction:row}.act>*{flex:1}details{grid-column:1/3}}
 </style></head><body><main>
 <header><h1>Morning Board</h1><div><span class="mute" id="state" role="status"></span> <button id="exp">Back up</button> <button id="imp">Import</button><input type="file" id="file" accept=".json" hidden></div></header>
 <nav id="tabs"></nav>
@@ -46,14 +46,14 @@ function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc
 function card(j){const s=j.score,tags=[];
  if(j.salary)tags.push(["$"+Math.round(j.salary[0]/1000)+"K-$"+Math.round(j.salary[1]/1000)+"K"]);
  tags.push(["Resume: "+j.track]);tags.push(["Sponsorship: "+(j.sponsor||"Not stated"),j.sponsor=="No"]);
- if(j.status=="applied")tags.push(["Applied"]);if(j.status=="hidden")tags.push(["Not for me"]);if(j.live===0)tags.push(["Posting closed",1]);if(D.now-j.posted>7*86400)tags.push(["8-14 days old",1]);(j.flags||[]).forEach(f=>tags.push([f,1]));
+ if(j.status=="applied")tags.push(["Applied"]);if(j.status=="hidden")tags.push(["Skipped"]);if(j.live===0)tags.push(["Posting closed",1]);if(D.now-j.posted>7*86400)tags.push(["8-14 days old",1]);(j.flags||[]).forEach(f=>tags.push([f,1]));
  const p=Object.entries(j.parts||{}).map(([k,v])=>k+" "+v).join(", ");
  return`<article class="job"><div class="score ${s>=80?"hi":""}">${s??"–"}<small>${s==null?"not scored":"of 100"}</small></div><div>
  <a class="t" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a><div>${esc(j.company)} · ${esc(j.locations.slice(0,3).join("; ")||"Location not stated")}${j.locations.length>3?" +"+(j.locations.length-3)+" more":""}</div>
  <div class="mute">${j.exact?"Posted ":""}${when(j)} · ${esc(j.sources.join(", "))}${prev&&j.first_seen>prev?' · <span class="new">New since last visit</span>':""}</div>
  ${j.reason?`<div class="bad">${esc(j.reason)}</div>`:""}${j.quote?`<div class="mute">"${esc(j.quote)}"</div>`:""}
  <div class="tags">${tags.map(([t,w])=>`<span class="tag ${w?"w":""}">${esc(t)}</span>`).join("")}</div></div>
- <div class="act"><a class="apply" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${j.status=="applied"||j.status=="hidden"?"Open":"Apply"}</a><label class="tick"><input type="checkbox" data-tick="${esc(j.id)}" ${j.status=="applied"?"checked":""}> I applied</label>${j.status?`<button data-s="" data-id="${esc(j.id)}">Move back</button>`:`<div><button data-s="saved" data-id="${esc(j.id)}">Save</button><button data-s="hidden" data-id="${esc(j.id)}">Not for me</button></div>`}</div>
+ <div class="act"><a class="apply" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${j.status=="applied"||j.status=="hidden"?"Open":"Apply"}</a><label class="tick"><input type="checkbox" data-tick="${esc(j.id)}" ${j.status=="applied"?"checked":""}> I applied</label>${j.status?`<button data-s="" data-id="${esc(j.id)}">Move back</button>`:`<div><button data-s="saved" data-id="${esc(j.id)}">Save</button><button data-s="hidden" data-id="${esc(j.id)}">Skip</button></div>`}</div>
  ${p||j.others.length?`<details data-d="${esc(j.id)}" ${open.has(j.id)?"open":""}><summary>Details</summary>${p?`Score: ${esc(p)}<br>Matching skills: ${esc(j.have.join(", ")||"none found")}<br>Gaps: ${esc(j.gaps.join(", ")||"none found")}<br>`:""}${j.checked?"Confirmed "+(j.live?"open ":"closed ")+ago(j.checked)+"<br>":""}${j.others.length?"Other links with this title: "+j.others.map(u=>`<a href="${href(u)}" target="_blank" rel="noopener noreferrer">${esc(new URL(u).hostname)}</a>`).join(", "):""}</details>`:""}</article>`}
 function draw(){$("state").textContent=D.built?"Updated "+ago(D.built):"";
  $("tabs").innerHTML=Object.entries(T).map(([k,[n,f]])=>`<button data-t="${k}" aria-pressed="${k==tab}">${n} ${D.jobs.filter(f).length}</button>`).join("");
