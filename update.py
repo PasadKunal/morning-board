@@ -592,6 +592,12 @@ def main():
             c.execute("DELETE FROM urls WHERE job NOT IN (SELECT id FROM jobs)")
             c.execute("UPDATE jobs SET live=0 WHERE live IS NULL AND checked>0 AND ref IS NOT NULL")   # re-listed by a list after closing
         DB.meta("fixed_amazon", 1)
+    with DB.tx() as c:      # one entry per posting, even if two slipped in
+        seen = {}
+        for r in c.execute("SELECT id,url FROM jobs ORDER BY id").fetchall():
+            k = url_key(r["url"])
+            if k in seen: c.execute("UPDATE urls SET job=? WHERE job=?", (seen[k], r["id"])); c.execute("DELETE FROM jobs WHERE id=?", (r["id"],))
+            else: seen[k] = r["id"]; c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", (k, r["id"], r["url"]))
     rejudge_all(); cycle(force=a.all)
     site = HOME / "site"; site.mkdir(exist_ok=True); d = jobs_json()
     (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); shutil.copy(HOME / "page.html", site / "index.html")

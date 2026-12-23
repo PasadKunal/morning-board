@@ -2,7 +2,7 @@
 import html, re
 
 TARGET = re.compile(r"""\b(software\s+(development\s+)?(engineer|developer)|software\s+engineering|sde|swe|mts|
- member\s+of\s+technical\s+staff|(back[\s-]?end|full[\s-]?stack|platform|web|application|applications|api|cloud|infrastructure|java|python|product)\s+(software\s+)?(engineer|developer)|
+ member\s+of\s+technical\s+staff|(back[\s-]?end|full[\s-]?stack|platform|web|application|applications|api|cloud|infrastructure|java|python)\s+(software\s+)?(engineer|developer)|product\s+(software\s+)?engineer|
  (gen(erative)?\s*)?ai(/ml)?\s+(software\s+|platform\s+|application\s+|solutions\s+)?(engineer|developer)|(llm|nlp|mlops|ml|machine\s+learning|deep\s+learning|applied\s+ai|forward\s+deployed)\s+(software\s+|platform\s+)?(engineer|developer|scientist)|
  ml/ai\s+engineer|applied\s+scientist|data\s+(engineer|scientist|analyst|science|analytics)|analytics\s+engineer|(business\s+intelligence|bi)\s+(analyst|engineer|developer)|(product|business\s+data)\s+analyst|
  (new|university|college)\s+grad(uate)?\b.*\b(engineer|developer|scientist|technology|software))\b""", re.I | re.X)
