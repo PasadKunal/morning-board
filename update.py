@@ -174,7 +174,7 @@ def amazon():
             out.append(J("Amazon Jobs", "Amazon", x["title"], "https://www.amazon.jobs" + x["job_path"], [x.get("normalized_location") or x.get("location")], day(re.sub(r"\s+", " ", x["posted_date"]), "%B %d, %Y"),
                          desc=rules.to_text("\n".join(x.get(k) or "" for k in ("description", "basic_qualifications", "preferred_qualifications")))))
     return out
-def eightfold_board(host, pages=5):
+def eightfold_board(host, pages=12):
     """Newest US postings on an Eightfold career site."""
     dom, name = EIGHTFOLD[host]; out = {}; cut = time.time() - CFG["keep_days"] * DAY
     for q in CFG["company_searches"]:
@@ -190,7 +190,8 @@ def eightfold_board(host, pages=5):
                 t = float(x.get("postedTs") or x.get("t_update") or x.get("creationTs") or 0); old += t < cut
                 out[str(x["id"])] = J("Microsoft Careers" if name == "Microsoft" else "Company site", name, x.get("name") or "", f"https://{host}/careers/job/{x['id']}", x.get("standardizedLocations") or x.get("locations") or [x.get("location") or ""], t, True, ref=("eightfold", host, str(x["id"])))
             seen = {r[0] for r in DB.q("SELECT ukey FROM urls WHERE ukey LIKE ?", f"eightfold:{host}:%")}
-            if len(got) < 10 or old == len(got) or all(f"eightfold:{host}:{x['id']}" in seen or rules.title_ok(x.get("name") or "") for x in got) and page: break
+            want = [f"eightfold:{host}:{x['id']}" for x in got if not rules.title_ok(x.get("name") or "")]
+            if len(got) < 10 or old == len(got) or (want and all(w in seen for w in want)): break
     return list(out.values())
 def eightfold_detail(host, i):
     dom, name = EIGHTFOLD[host]
@@ -544,8 +545,8 @@ def run_pages():
 def cycle(force=False):
     now = time.time(); due = lambda k, m: force or now - float(DB.meta(k) or 0) >= CFG[m] * 60
     n = run_feeds(); run_pages(); run_details()
-    if due("boards", "minutes_between_company_board_checks"):
-        n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards", now)
+    if due("boards2", "minutes_between_company_board_checks"):
+        n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards2", now)
     if due("workday", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday", now)
     prune(); STATE.update(phase="", last=time.time()); log(f"pass finished, {n} new"); return n
 
