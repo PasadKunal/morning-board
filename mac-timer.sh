@@ -26,7 +26,7 @@ fi
 
 cat > "$DIR/update.sh" <<INNER
 #!/bin/bash
-# Started by macOS every 15 minutes. Skips when an update ran in the last 10 minutes.
+# Started by macOS every 5 minutes, and right after waking. Asks for an update when the last one began 14 or more minutes ago.
 GH="$GH"; REPO="$REPO"
 say() { echo "\$(date '+%m-%d %H:%M') \$*"; }
 [ "\$(wc -c < "$DIR/log.txt" 2>/dev/null || echo 0)" -gt 200000 ] && : > "$DIR/log.txt"
@@ -34,7 +34,7 @@ for n in 1 2 3 4; do      # the network can take a moment after waking
   if last=\$("\$GH" api "repos/\$REPO/actions/runs?per_page=1" --jq '.workflow_runs[0] | if . == null then "0 none" else "\(.created_at | fromdateiso8601) \(.status)" end' 2>&1); then
     set -- \$last
     if [ "\$2" != completed ] && [ "\$2" != none ]; then say "an update is already running"; exit 0; fi
-    if [ \$(( \$(date +%s) - \$1 )) -lt 600 ]; then say "updated recently"; exit 0; fi
+    if [ \$(( \$(date +%s) - \$1 )) -lt 840 ]; then say "updated recently"; exit 0; fi
     if out=\$("\$GH" api -X POST "repos/\$REPO/actions/workflows/update.yml/dispatches" -f ref=main 2>&1); then say "update started"; exit 0; fi
     last="\$out"
   fi
@@ -56,7 +56,20 @@ cat > "$PLIST" <<XML
 <key>Label</key><string>$LABEL</string>
 <key>ProgramArguments</key><array><string>/bin/bash</string><string>$DIR/update.sh</string></array>
 <key>RunAtLoad</key><true/>
-<key>StartInterval</key><integer>900</integer>
+<key>StartCalendarInterval</key><array>
+<dict><key>Minute</key><integer>0</integer></dict>
+<dict><key>Minute</key><integer>5</integer></dict>
+<dict><key>Minute</key><integer>10</integer></dict>
+<dict><key>Minute</key><integer>15</integer></dict>
+<dict><key>Minute</key><integer>20</integer></dict>
+<dict><key>Minute</key><integer>25</integer></dict>
+<dict><key>Minute</key><integer>30</integer></dict>
+<dict><key>Minute</key><integer>35</integer></dict>
+<dict><key>Minute</key><integer>40</integer></dict>
+<dict><key>Minute</key><integer>45</integer></dict>
+<dict><key>Minute</key><integer>50</integer></dict>
+<dict><key>Minute</key><integer>55</integer></dict>
+</array>
 <key>StandardOutPath</key><string>$DIR/log.txt</string><key>StandardErrorPath</key><string>$DIR/log.txt</string>
 </dict></plist>
 XML
