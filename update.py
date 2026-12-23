@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collects public listings and writes a static page.
   python update.py [--all]     writes site/index.html and site/data.json (--all ignores the timers)"""
-import argparse, shutil, concurrent.futures as cf, contextlib, gzip, html, json, os, re, sqlite3, ssl, sys, threading, time, traceback, urllib.error, urllib.request
+import argparse, shutil, concurrent.futures as cf, contextlib, gzip, html, json, os, re, sqlite3, ssl, sys, threading, time, traceback, urllib.error, urllib.request, urllib.robotparser
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -27,7 +27,7 @@ class Blocked(Exception): pass
 _gate, _gl = {}, threading.Lock()
 PACE = {"boards-api.greenhouse.io": 0.4}   # seconds between requests, for hosts that limit how fast they are read
 
-def fetch(url, body=None, timeout=30, tries=2):
+def fetch(url, body=None, timeout=30, tries=2, final=False):
     """Polite GET/POST: at most 4 at a time per host, and a host that says 'slow down' is left alone for an hour."""
     host = urlsplit(url).netloc
     with _gl: g = _gate.setdefault(host, {"sem": threading.Semaphore(4), "until": 0, "slot": 0})
@@ -43,9 +43,10 @@ def fetch(url, body=None, timeout=30, tries=2):
                 if g["until"] > time.time(): raise Blocked(host + " asked us to slow down")
             with g["sem"]:
                 with urllib.request.urlopen(urllib.request.Request(url, data, h), timeout=timeout, context=SSL) as r:
-                    b = r.read(); enc = r.headers.get("Content-Encoding")
+                    b = r.read(); enc = r.headers.get("Content-Encoding"); end = r.geturl() if final else None
                 time.sleep(0.1)
-            return gzip.decompress(b) if enc == "gzip" else b
+            b = gzip.decompress(b) if enc == "gzip" else b
+            return (b, end) if final else b
         except urllib.error.HTTPError as e:
             if e.code in (404, 410): raise Gone(url)
             if e.code == 429: g["until"] = time.time() + 3600; raise Blocked(host + " asked us to slow down")
@@ -366,9 +367,84 @@ def run_details():
             c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(c.execute("SELECT * FROM jobs WHERE id=?", (r["id"],)).fetchone()), r["id"]))
     with cf.ThreadPoolExecutor(8) as ex: list(ex.map(one, rows))
 
+# Postings on other sites: read the page itself, if the site's robots.txt allows it.
+NO_READ = ("jobright.ai", "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com")   # ask visitors to prove they are human, or forbid scripts
+_robots, _rl = {}, threading.Lock()
+def allowed(url):
+    u = urlsplit(url); base = f"{u.scheme}://{u.netloc}"
+    with _rl: known = _robots.get(base)
+    if known is None:
+        known = urllib.robotparser.RobotFileParser()
+        try: known.parse(fetch(base + "/robots.txt", timeout=15, tries=1).decode("utf-8", "replace").splitlines())
+        except Gone: known.parse([])
+        except urllib.error.HTTPError as e: known.parse(["User-agent: *", "Disallow: /"] if e.code in (401, 403) else [])
+        with _rl: _robots[base] = known
+    return known.can_fetch("MorningBoard", url)
+
+def texts(x, rx):
+    """All text stored under matching names, anywhere in a JSON answer."""
+    if isinstance(x, dict): return [t for k, v in x.items() for t in ([v] if isinstance(v, str) and re.search(rx, k, re.I) else texts(v, rx))]
+    return [t for v in x for t in texts(v, rx)] if isinstance(x, list) else []
+
+def page_text(h):
+    """The description from a posting's page: its structured job data if present, otherwise the visible text."""
+    def jobs(x):
+        if isinstance(x, list): return [j for v in x for j in jobs(v)]
+        if not isinstance(x, dict): return []
+        return ([x] if "JobPosting" in str(x.get("@type")) else []) + jobs(x.get("@graph", []))
+    for m in re.findall(r"(?is)<script[^>]*application/ld\+json[^>]*>(.*?)</script>", h):
+        try: found = jobs(json.loads(m.strip(), strict=False))
+        except ValueError: continue
+        t = "\n".join(rules.to_text(v) for j in found for v in texts(j, r"^(description|qualifications|responsibilities|skills|experienceRequirements|educationRequirements)$"))
+        if len(t) > 300: return t
+    h = re.sub(r"(?is)<!--.*?-->|<(script|style|noscript|nav|header|footer|svg|form)\b.*?</\1>", " ", h)
+    return rules.to_text(h)
+
+def read_page(url):
+    """Returns (description, final address). The description is None when it could not be read."""
+    host = urlsplit(url).netloc.lower()
+    if any(host == n or host.endswith("." + n) for n in NO_READ) or not allowed(url): return None, url
+    m = re.match(r"(https://[\w-]+\.bamboohr\.com)/(?:careers|jobs)/(\d+)", url)
+    o = re.match(r"(https://[\w.-]+\.oraclecloud\.com)/hcmUI/CandidateExperience/\w+(?:-\w+)?/sites/([^/]+)/(?:requisitions/preview|job)/(\d+)", url)
+    api = f"{m[1]}/careers/{m[2]}/detail" if m else f'{o[1]}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById;Id=%22{o[3]}%22,siteNumber={o[2]}' if o else None
+    if api:
+        if not allowed(api): return None, url
+        d = "\n".join(rules.to_text(t) for t in texts(fetch_json(api), r"description|qualification|responsibilit|requirement|summary"))
+    else:
+        b, end = fetch(url, final=True); end = clean_url(end) or url
+        if end != url and url_key(end) != url_key(url) and (ref_of(end) or re.search(r"\.(bamboohr|oraclecloud)\.com/", end)): return None, end   # a redirect to a site we can read directly
+        url = end; d = page_text(b.decode("utf-8", "replace")) if allowed(end) else ""
+    real = len(d) > 500 and len(re.findall(r"(?i)responsibilit|qualification|requirement|experience|degree|skills", d)) >= 3
+    return (d[:40000] if real else None), url
+
+def run_pages():
+    now = time.time()
+    rows = DB.q("SELECT * FROM jobs WHERE ref IS NULL AND descr IS NULL AND (live IS NULL OR live=1) AND tried<? AND posted>? ORDER BY tried, posted DESC LIMIT 200", now - DAY / 2, now - CFG["keep_days"] * DAY)
+    rows = [r for r in rows if json.loads(r["verdict"])["bucket"] != "filtered" and not any(n in r["url"] for n in NO_READ)]
+    tally = {}
+    def one(r):
+        up = {"tried": time.time()}; how = "unread"
+        try:
+            d, end = read_page(r["url"])
+            if not d and end != r["url"]:
+                ref = ref_of(end)
+                if ref: up["ref"] = json.dumps(ref); up["tried"] = 0; how = "moved to a company board"
+                else: d, end = read_page(end)
+            if d: up.update(descr=d, live=1, checked=time.time()); how = "read"
+            if end != r["url"]: up["url"] = end
+        except Gone: up.update(live=0, checked=time.time()); how = "closed"
+        except Blocked: return
+        except Exception as e: how = f"failed ({type(e).__name__} {getattr(e, 'code', '')})"
+        with DB.tx() as c:
+            tally.setdefault(".".join(urlsplit(r["url"]).netloc.split(".")[-2:]), []).append(how)
+            c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), r["id"]))
+            c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(c.execute("SELECT * FROM jobs WHERE id=?", (r["id"],)).fetchone()), r["id"]))
+    with cf.ThreadPoolExecutor(8) as ex: list(ex.map(one, rows))
+    for h, v in sorted(tally.items(), key=lambda x: -len(x[1])): log("page", h, {k: v.count(k) for k in set(v)})
+
 def cycle(force=False):
     now = time.time(); due = lambda k, m: force or now - float(DB.meta(k) or 0) >= CFG[m] * 60
-    n = run_feeds(); run_details()
+    n = run_feeds(); run_pages(); run_details()
     if due("boards", "minutes_between_company_board_checks"):
         n += run_boards(["greenhouse", "ashby", "lever", "workable"]); run_details(); DB.meta("boards", now)
     if due("workday", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday", now)

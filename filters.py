@@ -148,6 +148,13 @@ def norm_title(t):
     t = t.replace("c++", "cpp").replace("full stack", "fullstack").replace("full-stack", "fullstack").replace("back end", "backend").replace("back-end", "backend")
     return " ".join(sorted(set(re.findall(r"[a-z0-9]+", t)) - {"the", "a", "of", "and", "in", "for", "remote", "us", "usa", "hybrid", "onsite"}))
 
+def citizen_line(d):
+    """A short requirement such as "US Citizenship" or "Must have U.S. citizenship" with no word like "required"."""
+    for line in d.split("\n"):
+        l = line.strip(" -*\u2022\u00b7.:;")
+        l2, l = l, re.sub(r"(?i)\s*(,|/|\bor\b)+\s*(a )?(lawful )?(permanent residents?|green card holders?)( \(green card\))?", " ", l)   # "citizen or permanent resident" is just as closed
+        if len(l) < 90 and re.search(r"\b(u\.?s\.?|united states|american) citizen(s|ship)?\b", l, re.I) and not re.search(r"\b(or|not|no|regardless|status|without|discriminat\w*|prefer\w*|plus|visa|green card|permanent)\b|n't", l, re.I): return l2
+
 def assess(job, cfg):
     """job: title, company, locations, desc (text or ''), salary_text, sponsor_hint. Returns a dict for the page."""
     title, d = job["title"], job.get("desc") or ""
@@ -170,16 +177,17 @@ def assess(job, cfg):
         if sal[1] < cfg.get("min_salary", 80000): return drop("Salary tops out below $80K")
     known = any(nc == k or (len(k) > 4 and nc.startswith(k)) for k in H1B)
     newgrad = bool(NEWGRAD.search(title) or "2027" in title)
+    if not d: out["sponsor"] = "Not checked"
     if not d and any(nc.startswith(k) for k in DEFENSE): out["flags"].append("Defense or government contractor: often needs clearance or citizenship")
     if not d:
         if "Does Not Offer" in hint: out.update(bucket="risk", sponsor="No", quote="Marked 'does not offer sponsorship' by Simplify")
         elif "Offers Sponsorship" in hint: out["sponsor"] = "Yes (per feed)"
         elif known: out["sponsor"] = "Not stated, known H-1B sponsor"
-        out["flags"].append("Description not read: check citizenship, sponsorship and start date")
+        out["flags"].append("Could not read the posting: check citizenship, sponsorship and start date")
         return out
 
     d = re.sub(r"(?i)[^.\n]*sponsor[^.\n]*export licen[sc]e[^.\n]*", " Mentions export control. ", d)
-    q = _find(CITIZEN, d)
+    q = _find(CITIZEN, d) or citizen_line(d)
     if q: return drop("US citizenship or US-person status required", q)
     q = _find(CLEAR, d)
     if q and not re.search(CLEAR_NEG, q, re.I): return drop("Security clearance", q)
