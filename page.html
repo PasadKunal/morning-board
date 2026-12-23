@@ -35,7 +35,7 @@ section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
 const $=i=>document.getElementById(i),esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),href=u=>/^https?:\/\//.test(u)?esc(u):"#";
 let D={jobs:[],state:{},sources:[]},tab="new",limit=100,open=new Set();
 let prev=0;try{prev=+localStorage.lastVisit||0;localStorage.lastVisit=Date.now()/1000;for(const k of["track","score","days"])if(localStorage["f_"+k])$(k).value=localStorage["f_"+k]}catch{}
-const T={new:["New jobs",j=>!j.status&&j.bucket=="match"&&j.live!==0],saved:["Saved",j=>j.status=="saved"],archive:["Archive",j=>j.status=="applied"||j.status=="hidden"],risk:["Sponsorship risk",j=>!j.status&&j.bucket=="risk"&&j.live!==0],filtered:["Filtered out",j=>!j.status&&(j.bucket=="filtered"||j.live===0)]};
+const T={new:["New jobs",j=>!j.status&&j.bucket=="match"&&j.live!==0&&j.read],unread:["Not checked",j=>!j.status&&j.bucket=="match"&&j.live!==0&&!j.read],saved:["Saved",j=>j.status=="saved"],archive:["Archive",j=>j.status=="applied"||j.status=="hidden"],risk:["Sponsorship risk",j=>!j.status&&j.bucket=="risk"&&j.live!==0],filtered:["Filtered out",j=>!j.status&&(j.bucket=="filtered"||j.live===0)]};
 const ago=t=>{const m=Math.max(0,(D.now-t)/60);return m<1?"just now":m<60?Math.round(m)+" min ago":m<1440?Math.round(m/60)+" h ago":Math.round(m/1440)+" d ago"};
 const dayOf=t=>{const d=new Date(t*1000),n=new Date(D.now*1000),k=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()),g=Math.round((k(n)-k(d))/864e5);const s=d.toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"});return g==0?"Today, "+s:g==1?"Yesterday, "+s:s};
 const when=j=>j.exact?new Date(j.posted*1000).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})+" ("+ago(j.posted)+")":"date only, no time given";
@@ -60,6 +60,7 @@ function draw(){$("state").textContent=D.built?"Updated "+ago(D.built):"";
  const[js,note]=pick();$("note").textContent=[js.length+(js.length==1?" job":" jobs")+(tab=="archive"?", most recently archived first.":", newest first."),note].join(" ");let h="",last="";
  for(const j of js.slice(0,limit)){const d=tab!="archive"?dayOf(j.posted):j.status_at?dayOf(j.status_at):"From your application tracker";if(d!=last)h+=`<h2>${d}</h2>`;last=d;h+=card(j)}
  if(js.length>limit)h+=`<button id="more">Show ${Math.min(100,js.length-limit)} more</button>`;
+ if(tab=="unread")$("note").textContent+=" These postings could not be read, so check citizenship, sponsorship and experience before applying.";
  $("list").innerHTML=h||`<div class="empty">Nothing here with these filters.</div>`;
  $("src").innerHTML=D.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.ok?"":"bad"}">${s.ok?s.count.toLocaleString()+" listings":"Failed"}</td><td>${ago(s.at)}</td><td>${esc(s.note)}</td></tr>`).join("")}
 // Your choices live in this browser only. Archived and saved jobs keep a copy, so they stay after the posting ages out.

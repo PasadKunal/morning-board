@@ -16,6 +16,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    env:
+      TZ: America/New_York
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}

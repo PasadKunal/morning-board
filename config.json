@@ -21,5 +21,11 @@
     "data engineer I",
     "business intelligence engineer I"
   ],
-  "avoid_companies": []
+  "avoid_companies": [],
+  "company_searches": [
+    "software engineer",
+    "data",
+    "machine learning",
+    "AI engineer"
+  ]
 }

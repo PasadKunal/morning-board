@@ -163,7 +163,7 @@ def assess(job, cfg):
         out.update(bucket="filtered", reason=why, quote=quote); return out
     why = title_ok(title)
     if why: return drop(why)
-    if re.search(r"ts/sci|polygraph|clearance|secret\b|clearable", title, re.I) and not re.search(r"no clearance", title, re.I): return drop("Security clearance", title)
+    if re.search(r"ts/sci|polygraph|\bpoly\b|\bctj\b|clearance|secret\b|clearable", title, re.I) and not re.search(r"no clearance", title, re.I): return drop("Security clearance", title)
     nc = norm_company(job["company"])
     if nc in {norm_company(x) for x in cfg.get("avoid_companies", [])}: return drop("Company on your avoid list")
     where = us_check(job["locations"])
@@ -222,6 +222,8 @@ def assess(job, cfg):
          "Responsibilities": min(15, 5 * sum(bool(t.search(d)) for t in TOPICS)),
          "Sponsorship": sp, "Start date": 10 if late else 5,
          "Salary and company": (8 if sal else 5) + (2 if known else 0)}
+    m = re.search(r"Reposted: first listed .*$", d)
+    if m: out["flags"].append(m.group(0))
     if not late: out["flags"].append("Start date not stated, verify")
     out.update(score=sum(p.values()), parts=p, have=have, gaps=gaps)
     m = re.search(r"(apply by|application deadline|applications? close[sd]?( on)?|deadline to apply)[^.\n]{0,60}", d, re.I)

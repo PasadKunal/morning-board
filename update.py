@@ -72,7 +72,17 @@ REFS = [("greenhouse", re.compile(r"(?:job-boards|boards)\.greenhouse\.io/(?!emb
         ("ashby", re.compile(r"jobs\.ashbyhq\.com/([^/?#]+)/([0-9a-f-]{36})")),
         ("workable", re.compile(r"apply\.workable\.com/(?!api/|j/)([^/?#]+)/j/(\w+)"))]
 WD = re.compile(r"https://([\w-]+)\.(wd\d+)\.myworkdayjobs\.com/(?:[a-z]{2}-[A-Z]{2}/)?([^/?#]+)(/job/[^?#]+)")
+# Career sites that run on Eightfold: address -> (domain it asks for, company)
+EIGHTFOLD = {"apply.careers.microsoft.com": ("microsoft.com", "Microsoft"), "explore.jobs.netflix.net": ("netflix.com", "Netflix"), "qualcomm.eightfold.ai": ("qualcomm.com", "Qualcomm"),
+             "paypal.eightfold.ai": ("paypal.com", "PayPal"), "johndeere.eightfold.ai": ("johndeere.com", "John Deere"), "bostonscientific.eightfold.ai": ("bostonscientific.com", "Boston Scientific"),
+             "eaton.eightfold.ai": ("eaton.com", "Eaton"), "starbucks.eightfold.ai": ("starbucks.com", "Starbucks"), "amdocs.eightfold.ai": ("amdocs.com", "Amdocs")}
+EF = re.compile(r"https://([\w.-]+)/careers(?:/job/|\?(?:[^#]*&)?pid=)(\d{9,})")
+ORA = re.compile(r"https://([\w.-]+\.oraclecloud\.com)/hcmUI/CandidateExperience/[\w-]+/sites/([^/?#]+)/(?:requisitions/preview|job)/(\d+)")
 def ref_of(url):
+    m = EF.match(url)
+    if m and m[1] in EIGHTFOLD: return "eightfold", m[1], m[2]
+    m = ORA.match(url)
+    if m: return "oracle", f"{m[1]}|{m[2]}", m[3]
     for k, rx in REFS:
         m = rx.search(url)
         if m: return k, m.group(1), m.group(2)
@@ -86,6 +96,10 @@ def url_key(url):
         return f"{r[0]}:{r[1].split('|')[0]}:{i}".lower()
     m = re.search(r"amazon\.jobs/(?:\w+/)?jobs/(\d+)", url)
     if m: return "amazon:" + m[1]
+    m = re.search(r"google\.com/about/careers/applications/jobs/results/(\d+)", url)
+    if m: return "google:" + m[1]
+    m = re.search(r"jobs\.apple\.com/[\w-]+/details/(\d+)", url)
+    if m: return "apple:" + m[1]
     m = re.search(r"linkedin\.com/jobs/view/(?:.*?-)?(\d{8,})", url)
     if m: return "linkedin:" + m[1]
     p = urlsplit(url)
@@ -102,7 +116,7 @@ def J(source, company, title, url, locations, posted, exact=False, **kw):
 
 # ---------- public new-grad feeds ----------
 NAMES = {}    # (portal, board) -> company name, learned from the feeds
-BOARDS = {k: {} for k in ("greenhouse", "lever", "ashby", "workable", "workday")}  # board -> last time a feed mentioned it
+BOARDS = {k: {} for k in ("greenhouse", "lever", "ashby", "workable", "workday", "oracle", "eightfold")}  # board -> last time a feed mentioned it
 
 def simplify_feed(name, path, jobs=True):
     def run():
@@ -160,7 +174,77 @@ def amazon():
             out.append(J("Amazon Jobs", "Amazon", x["title"], "https://www.amazon.jobs" + x["job_path"], [x.get("normalized_location") or x.get("location")], day(re.sub(r"\s+", " ", x["posted_date"]), "%B %d, %Y"),
                          desc=rules.to_text("\n".join(x.get(k) or "" for k in ("description", "basic_qualifications", "preferred_qualifications")))))
     return out
-FEEDS = {"Simplify new-grad list": simplify_feed("Simplify", "SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"),
+def eightfold_board(host, pages=5):
+    """Newest US postings on an Eightfold career site."""
+    dom, name = EIGHTFOLD[host]; out = {}; cut = time.time() - CFG["keep_days"] * DAY
+    for q in CFG["company_searches"]:
+        for page in range(pages):
+            a = {"domain": dom, "query": q, "location": "United States", "start": page * 10, "sort_by": "timestamp"}
+            try: got = fetch_json(f"https://{host}/api/pcsx/search?" + urlencode(a))["data"]["positions"]
+            except (Gone, KeyError, urllib.error.HTTPError): got = fetch_json(f"https://{host}/api/apply/v2/jobs?" + urlencode({**a, "num": 10})).get("positions") or []
+            old = 0
+            for x in got:
+                t = float(x.get("postedTs") or x.get("t_update") or x.get("creationTs") or 0); old += t < cut
+                out[str(x["id"])] = J("Microsoft Careers" if name == "Microsoft" else "Company site", name, x.get("name") or "", f"https://{host}/careers/job/{x['id']}", x.get("standardizedLocations") or x.get("locations") or [x.get("location") or ""], t, True, ref=("eightfold", host, str(x["id"])))
+            if len(got) < 10 or old == len(got): break
+    return list(out.values())
+def eightfold_detail(host, i):
+    dom, name = EIGHTFOLD[host]
+    try: x = fetch_json(f"https://{host}/api/pcsx/position_details?" + urlencode({"position_id": i, "domain": dom, "hl": "en"}))["data"]
+    except (KeyError, urllib.error.HTTPError): x = fetch_json(f"https://{host}/api/apply/v2/jobs/{i}?" + urlencode({"domain": dom}))
+    if not x.get("name"): raise Gone(i)
+    t, made = float(x.get("postedTs") or x.get("t_update") or 0), float(x.get("creationTs") or x.get("t_create") or 0)
+    d = rules.to_text(x.get("jobDescription") or x.get("job_description"))
+    if d and made and t - made > 45 * DAY: d += "\nReposted: first listed " + datetime.fromtimestamp(made).strftime("%b %d, %Y").replace(" 0", " ")
+    return J("Microsoft Careers" if name == "Microsoft" else "Company site", name, x["name"], f"https://{host}/careers/job/{i}", x.get("standardizedLocations") or x.get("locations") or [x.get("location") or ""], t, True, desc=d, ref=("eightfold", host, i))
+
+def oracle_board(b):
+    """Newest postings on an Oracle career site (JPMorgan, Oracle, Goldman Sachs and many others)."""
+    host, site = b.split("|"); out = {}
+    for q in CFG["company_searches"][:2]:
+        u = f'https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber={site},limit=50,keyword=%22{q.replace(" ", "%20")}%22,sortBy=POSTING_DATES_DESC'
+        for it in fetch_json(u).get("items", []):
+            for x in it.get("requisitionList") or []:
+                locs = [x.get("PrimaryLocation") or ""] + [l.get("Name") for l in x.get("secondaryLocations") or []]
+                out[str(x["Id"])] = J("Company site", NAMES.get(("oracle", b)) or host.split(".")[0], x.get("Title") or "", f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{x['Id']}", locs, day(x.get("PostedDate") or ""), ref=("oracle", b, str(x["Id"])))
+    return list(out.values())
+def oracle_detail(b, i):
+    host, site = b.split("|")
+    items = fetch_json(f"https://{host}/hcmRestApi/resources/latest/recruitingCEJobRequisitionDetails?expand=all&onlyData=true&finder=ById;Id=%22{i}%22,siteNumber={site}").get("items") or []
+    if not items: raise Gone(i)
+    x = items[0]
+    return J("Company site", NAMES.get(("oracle", b)) or host.split(".")[0], x.get("Title") or "", f"https://{host}/hcmUI/CandidateExperience/en/sites/{site}/job/{i}", [x.get("PrimaryLocation") or ""], day(x.get("ExternalPostedStartDate") or ""),
+             desc="\n".join(rules.to_text(t) for t in texts(x, r"description|qualification|responsibilit")), ref=("oracle", b, i))
+
+def google():
+    out = {}
+    for q in CFG["company_searches"]:
+        for level in ("EARLY", ""):      # first page of each search only, as the site's robots.txt asks
+            a = {"q": f'"{q}"', "location": "United States", "sort_by": "date", **({"target_level": level} if level else {})}
+            h = fetch("https://www.google.com/about/careers/applications/jobs/results?" + urlencode(a)).decode("utf-8", "replace")
+            m = re.search(r"AF_initDataCallback\(\{key: 'ds:1'.*?data:(.*?), sideChannel", h, re.S)
+            if not m: raise RuntimeError("Google changed its results page")
+            for x in json.loads(m[1])[0] or []:
+                d = "\n".join(rules.to_text(x[k][1]) for k in (10, 3, 4, 15, 18) if len(x) > k and isinstance(x[k], list) and len(x[k]) > 1 and isinstance(x[k][1], str))
+                out[x[0]] = J("Google Careers", x[7] or "Google", x[1], f"https://www.google.com/about/careers/applications/jobs/results/{x[0]}", [l[0] for l in x[9] or []], x[12][0], True, desc=d)
+    return list(out.values())
+
+def apple():
+    out = {}; cut = time.time() - CFG["keep_days"] * DAY
+    for q in CFG["company_searches"]:
+        for page in range(1, 4):
+            h = fetch("https://jobs.apple.com/en-us/search?" + urlencode({"search": q, "sort": "newest", "location": "united-states-USA", "page": page})).decode("utf-8", "replace")
+            m = re.search(r'__staticRouterHydrationData\s*=\s*JSON\.parse\(("(?:[^"\\]|\\.)*")\)', h)
+            if not m: raise RuntimeError("Apple changed its results page")
+            got = json.loads(json.loads(m[1]))["loaderData"]["search"]["searchResults"]
+            for x in got:
+                locs = [", ".join(v for v in (l.get("name"), l.get("countryName")) if v) for l in x.get("locations") or []]
+                out[x["positionId"]] = J("Apple Jobs", "Apple", x["postingTitle"].replace("\uf8ff", ""), f"https://jobs.apple.com/en-us/details/{x['id']}", locs, iso(x["postDateInGMT"]), True)
+            if not got or iso(got[-1]["postDateInGMT"]) < cut: break
+    return list(out.values())
+
+FEEDS = {"Microsoft Careers": lambda: eightfold_board("apply.careers.microsoft.com"), "Google Careers": google, "Apple Jobs": apple,
+         "Simplify new-grad list": simplify_feed("Simplify", "SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json"),
          "Simplify internship list (finds company boards only)": simplify_feed("Simplify", "SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json", False),
          "vanshb03 New-Grad-2027 list": simplify_feed("New-Grad-2027", "vanshb03/New-Grad-2027/dev/.github/scripts/listings.json"),
          "SpeedyApply software list": speedyapply("speedyapply/2027-SWE-College-Jobs/main/NEW_GRAD_USA.md"),
@@ -216,6 +300,8 @@ def detail(ref):
         c = (x.get("country") or {}).get("descriptor", "")
         return J("Workday", NAMES.get(("workday", b)) or t, x["title"], x.get("externalUrl") or f"{base}/{s}{i}", [f"{l}, {c}" for l in [x.get("location")] + (x.get("additionalLocations") or []) if l], day(x.get("startDate") or ""),
                  desc=rules.to_text(x.get("jobDescription")), ref=ref)
+    if portal == "eightfold": return eightfold_detail(b, i)
+    if portal == "oracle": return oracle_detail(b, i)
     for j in board(portal, b):
         if j["ref"][2].lower() == i.lower(): return j
     raise Gone(i)
@@ -241,7 +327,8 @@ class Store:
         if v is None: r = self.q("SELECT v FROM meta WHERE k=?", k); return r[0][0] if r else None
         with self.tx() as c: c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, str(v)))
 DB = None
-RANK = {  # lower wins when the same job comes from two places
+DIRECT = ("eightfold:", "google:", "apple:", "amazon:")   # these reuse one title for many different jobs, so each job number is its own entry
+RANK = {"Microsoft Careers": 0, "Google Careers": 0, "Apple Jobs": 0, "Company site": 0,  # lower wins when the same job comes from two places
     "Greenhouse": 0, "Lever": 0, "Ashby": 0, "Workday": 0, "Workable": 0, "Amazon Jobs": 0, "Simplify": 1, "New-Grad-2027": 2, "SpeedyApply": 1, "Zapply": 1, "Indeed": 4, "LinkedIn": 5, "Jobright": 6}
 
 def judge(row):
@@ -259,7 +346,11 @@ def ingest(jobs):
             j["posted"] = min(j["posted"], now)
             uk, jk = url_key(j["url"]), rules.norm_company(j["company"]) + "|" + rules.norm_title(j["title"])
             hit = c.execute("SELECT job FROM urls WHERE ukey=?", (uk,)).fetchone()
-            row = c.execute("SELECT * FROM jobs WHERE id=?", (hit[0],)).fetchone() if hit else c.execute("SELECT * FROM jobs WHERE jkey=?", (jk,)).fetchone()
+            row = c.execute("SELECT * FROM jobs WHERE id=?", (hit[0],)).fetchone() if hit else c.execute("SELECT * FROM jobs WHERE jkey=? OR substr(jkey,1,?)=? ORDER BY jkey LIMIT 1", (jk, len(jk) + 1, jk + "|")).fetchone()
+            if not hit and uk.startswith(DIRECT):
+                row = c.execute("SELECT * FROM jobs WHERE jkey=?", (jk,)).fetchone()
+                if row is not None and url_key(row["url"]).startswith(DIRECT): row = None
+                if row is None: jk += "|" + uk.split(":")[-1]
             ref = j.get("ref") or ref_of(j["url"])
             if row is None:
                 if rules.us_check(j["locations"]) == "foreign": continue
@@ -311,17 +402,19 @@ def run_feeds():
 
 def pick_boards(portal):
     b = dict(BOARDS[portal])
+    if portal == "eightfold": return [h for h in EIGHTFOLD if "microsoft" not in h]   # Microsoft is checked every run
     for x in CFG["extra_boards"].get(portal, []): b[x] = time.time()
     names = sorted(b, key=b.get, reverse=True)[:CFG["max_company_boards_per_portal"]]
     skipped = set(json.loads(DB.meta("skipped:" + portal) or "[]"))   # not reached last time, so they go first
     return sorted(names, key=lambda n: n not in skipped)
 
+PORTAL_NAMES = {"oracle": "Oracle-hosted", "eightfold": "Eightfold-hosted"}
 def run_boards(portals):
     new = 0
     for portal in portals:
         names = pick_boards(portal); STATE["phase"] = f"Checking {len(names):,} company boards on {portal.title()}"
         ok = bad = found = 0; last = ""; skipped = []
-        fn = workday_board if portal == "workday" else (lambda b, p=portal: board(p, b))
+        fn = workday_board if portal == "workday" else oracle_board if portal == "oracle" else eightfold_board if portal == "eightfold" else (lambda b, p=portal: board(p, b))
         with cf.ThreadPoolExecutor(8) as ex:
             futs = {ex.submit(fn, b): b for b in names}
             for f in cf.as_completed(futs):
@@ -333,10 +426,10 @@ def run_boards(portals):
                 ok += 1; found += len(jobs)
                 try: new += ingest(jobs)
                 except Exception: log("ingest", portal, b, traceback.format_exc())
-                if portal != "workday": mark_closed(portal, b, {j["ref"][2].lower() for j in jobs})
+                if portal not in ("workday", "oracle", "eightfold"): mark_closed(portal, b, {j["ref"][2].lower() for j in jobs})
         DB.meta("skipped:" + portal, json.dumps(skipped))
         good = ok > 0 and bad <= ok
-        DB.health(f"{portal.title()} company boards", good, found, f"{ok:,} boards read" + (f", {bad:,} failed ({last})" if bad else "") + (f", {len(skipped):,} left for the next round (the site limits speed)" if skipped else ""))
+        DB.health(PORTAL_NAMES.get(portal, portal.title()) + " company boards", good, found, f"{ok:,} boards read" + (f", {bad:,} failed ({last})" if bad else "") + (f", {len(skipped):,} left for the next round (the site limits speed)" if skipped else ""))
     return new
 
 def mark_closed(portal, b, ids):
@@ -413,7 +506,9 @@ def read_page(url):
     else:
         b, end = fetch(url, final=True); end = clean_url(end) or url
         if end != url and url_key(end) != url_key(url) and (ref_of(end) or re.search(r"\.(bamboohr|oraclecloud)\.com/", end)): return None, end   # a redirect to a site we can read directly
-        url = end; d = page_text(b.decode("utf-8", "replace")) if allowed(end) else ""
+        url = end; h = b.decode("utf-8", "replace"); d = page_text(h) if allowed(end) else ""
+        m = "//jobs.apple.com/" in url and re.search(r'__staticRouterHydrationData\s*=\s*JSON\.parse\(("(?:[^"\\]|\\.)*")\)', h)
+        if m: d = "\n".join(rules.to_text(t) for t in texts(json.loads(json.loads(m[1]))["loaderData"].get("jobDetails"), r"^(jobSummary|description|responsibilities|(minimum|preferred|key|education)\w*(Qualifications|Experience)?|postingSupplement\w*)$"))
     real = len(d) > 500 and len(re.findall(r"(?i)responsibilit|qualification|requirement|experience|degree|skills", d)) >= 3
     return (d[:40000] if real else None), url
 
@@ -446,7 +541,7 @@ def cycle(force=False):
     now = time.time(); due = lambda k, m: force or now - float(DB.meta(k) or 0) >= CFG[m] * 60
     n = run_feeds(); run_pages(); run_details()
     if due("boards", "minutes_between_company_board_checks"):
-        n += run_boards(["greenhouse", "ashby", "lever", "workable"]); run_details(); DB.meta("boards", now)
+        n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards", now)
     if due("workday", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday", now)
     prune(); STATE.update(phase="", last=time.time()); log(f"pass finished, {n} new"); return n
 
@@ -464,7 +559,11 @@ def jobs_json():
 def main():
     global DB
     a = argparse.ArgumentParser(); a.add_argument("--all", action="store_true"); a = a.parse_args()
-    DB = Store(DATA / "jobs.db"); rejudge_all(); cycle(force=a.all)
+    DB = Store(DATA / "jobs.db")
+    if not DB.meta("split_direct"):   # undo earlier merging of different jobs that share a title
+        with DB.tx() as c: c.execute("DELETE FROM urls WHERE (ukey LIKE 'amazon:%' OR ukey LIKE 'eightfold:%' OR ukey LIKE '%microsoft.com%') AND url NOT IN (SELECT url FROM jobs)")
+        DB.meta("split_direct", 1)
+    rejudge_all(); cycle(force=a.all)
     site = HOME / "site"; site.mkdir(exist_ok=True); d = jobs_json()
     (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); shutil.copy(HOME / "page.html", site / "index.html")
     DB.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); DB.db.close()
