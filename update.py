@@ -559,9 +559,9 @@ def run_pages():
 def cycle(force=False):
     now = time.time(); due = lambda k, m: force or now - float(DB.meta(k) or 0) >= CFG[m] * 60
     n = run_feeds(); run_pages(); run_details()
-    if due("boards2", "minutes_between_company_board_checks"):
-        n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards2", now)
-    if due("workday", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday", now)
+    if due("boards3", "minutes_between_company_board_checks"):
+        n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards3", now)
+    if due("workday2", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday2", now)
     prune(); STATE.update(phase="", last=time.time()); log(f"pass finished, {n} new"); return n
 
 # ---------- page ----------

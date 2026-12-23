@@ -10,6 +10,7 @@ button{cursor:pointer}button:hover{border-color:var(--accent)}:focus-visible{out
 nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 12px}nav button[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
 .filters{display:flex;flex-wrap:wrap;gap:8px}.filters input{flex:1 1 200px}
 #dates{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}#dates[hidden]{display:none}#dates button{flex:none;font-size:13px;padding:5px 10px}#dates b{color:var(--mute);font-weight:600;margin-left:3px}#dates button[aria-pressed=true]{background:var(--soft);border-color:var(--accent)}#dates button[aria-pressed=true] b{color:inherit}
+.pickday{display:inline-flex;align-items:center;gap:8px;margin-top:10px}.pickday input{padding:4px 9px;font-size:13px;color:var(--ink)}
 .job{grid-template-rows:auto 1fr;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 16px;margin-bottom:8px;display:grid;grid-template-columns:56px 1fr auto;gap:4px 14px}
 .score{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3}.score small{display:block;font-size:11px;font-weight:400;color:var(--mute)}.hi{color:var(--accent)}
 .t{font-weight:600;font-size:16px;color:inherit;text-decoration:none;overflow-wrap:anywhere}.t:hover{text-decoration:underline}
@@ -28,7 +29,8 @@ section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
 <div class="filters"><input id="q" type="search" placeholder="Search title, company, place or skill" aria-label="Search">
 <select id="track" aria-label="Track"><option value="">All tracks</option><option>Software Engineer</option><option>AI Engineer</option><option>ML Engineer</option><option>Data Engineer</option><option>Data Scientist</option><option>Data Analyst</option></select>
 <select id="score" aria-label="Score"><option value="0">Any score</option><option value="80">80 and up</option><option value="65">65 and up</option></select></div>
-<div id="dates" role="group" aria-label="Posted date"></div>
+<div id="dates" role="group" aria-label="Date"></div>
+<label class="mute pickday">Go to a date <input type="date" id="pick"></label>
 <div id="note" class="mute" style="margin-top:8px"></div><div id="list"></div>
 <section><h2 style="margin-top:0">Search these yourself</h2><p class="mute">These need your login or don't allow scripts. Each link opens a search, filtered to recent posts where the site supports it.</p><div class="links" id="links"></div></section>
 <section><details style="font-size:14px"><summary>Where the jobs come from</summary><table id="src"></table></details></section>
@@ -46,15 +48,16 @@ const stamp=j=>past()?j.status_at||0:j.posted,inDay=(j,d)=>d=="all"||key(stamp(j
 const short=k=>{const[y,m,d]=k.split("-").map(Number),t=new Date(y,m-1,d),n=new Date(D.now*1000),g=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-t)/864e5);return g==0?"Today":g==1?"Yesterday":t.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})};
 function dates(base){const n={};base.forEach(j=>{const k=key(stamp(j));n[k]=(n[k]||0)+1});const days=Object.keys(n).sort().reverse(),now=key(D.now);n[now]??=0;const d=day||days[0]||now;if(d!="all")n[d]??=0;
  const b=(v,l,c)=>`<button data-day="${v}" aria-pressed="${v==d}">${l} <b>${c}</b></button>`;
- const x=$("dates").scrollLeft;$("dates").innerHTML=Object.keys(n).sort().reverse().map(k=>b(k,short(k),n[k])).join("")+b("all","All dates",base.length);$("dates").scrollLeft=x;return d}
+ const x=$("dates").scrollLeft;const recent=key(D.now-13*86400);$("pick").value=d=="all"?"":d;$("pick").max=now;$("dates").innerHTML=Object.keys(n).sort().reverse().filter(k=>past()||k>=recent||k==d).map(k=>b(k,short(k),n[k])).join("")+b("all","All dates",base.length);$("dates").scrollLeft=x;return d}
 const when=j=>j.exact?new Date(j.posted*1000).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})+" ("+ago(j.posted)+")":"date only, no time given";
 function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc=+$("score").value;
  const base=D.jobs.filter(j=>T[tab][1](j)&&(!tr||j.track==tr)&&(!sc||(j.score??-1)>=sc)&&(!q||[j.title,j.company,j.locations.join(" "),(j.have||[]).join(" ")].join(" ").toLowerCase().includes(q)));
- base.sort((a,b)=>stamp(b)-stamp(a));const d=dates(base);return[base.filter(j=>inDay(j,d)),""]}
+ base.sort((a,b)=>stamp(b)-stamp(a));const d=dates(base);const a=base.filter(j=>inDay(j,d));let note="";
+ if(!a.length&&d!="all"){note=!past()&&tab!="saved"&&d<key(D.now-30*86400)?"Postings are kept for 30 days, so there is nothing this far back.":tab=="applied"?"No applications on this date.":"No jobs for this date in this tab."}return[a,note]}
 function card(j){const s=j.score,tags=[];
  if(j.salary)tags.push(["$"+Math.round(j.salary[0]/1000)+"K-$"+Math.round(j.salary[1]/1000)+"K"]);
  tags.push(["Resume: "+j.track]);if(j.source!="Tracker")tags.push(["Sponsorship: "+(j.sponsor||"Not stated"),j.sponsor=="No"]);
- if(j.status=="applied")tags.push(["Applied"]);if(j.status=="hidden")tags.push(["Skipped"]);if(j.live===0)tags.push(["Posting closed",1]);if(j.posted&&D.now-j.posted>7*86400)tags.push(["8-14 days old",1]);(j.flags||[]).forEach(f=>tags.push([f,1]));
+ if(j.status=="applied")tags.push(["Applied"]);if(j.status=="hidden")tags.push(["Skipped"]);if(j.live===0)tags.push(["Posting closed",1]);if(j.posted&&D.now-j.posted>7*86400)tags.push([D.now-j.posted>14*86400?"Over 14 days old":"8-14 days old",1]);(j.flags||[]).forEach(f=>tags.push([f,1]));
  const p=Object.entries(j.parts||{}).map(([k,v])=>k+" "+v).join(", ");
  return`<article class="job"><div class="score ${s>=80?"hi":""}">${s??"–"}<small>${j.source=="Tracker"?"from tracker":s==null?"not scored":"of 100"}</small></div><div>
  ${j.url?`<a class="t" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:`<span class="t">${esc(j.title)}</span>`}<div>${esc(j.company)} · ${esc(j.locations.slice(0,3).join("; ")||"Location not stated")}${j.locations.length>3?" +"+(j.locations.length-3)+" more":""}</div>
@@ -93,7 +96,7 @@ let timer;async function mark(id,to,quiet){const j=D.jobs.find(x=>x.id==id),was=
  $("toast").hidden=!!quiet&&ok;timer=setTimeout(()=>$("toast").hidden=true,8000)}
 document.addEventListener("change",e=>{const i=e.target.dataset.tick;if(i)mark(i,e.target.checked?"applied":"")});
 document.addEventListener("toggle",e=>{const i=e.target.dataset?.d;if(i)e.target.open?open.add(i):open.delete(i)},true);
-$("q").oninput=()=>{limit=100;draw()};for(const k of["track","score"])$(k).onchange=()=>{try{localStorage["f_"+k]=$(k).value}catch{}limit=100;draw()};
+$("q").oninput=()=>{limit=100;draw()};$("pick").onchange=e=>{if(/^20\d\d-\d\d-\d\d$/.test(e.target.value)){day=e.target.value;limit=100;draw()}};for(const k of["track","score"])$(k).onchange=()=>{try{localStorage["f_"+k]=$(k).value}catch{}limit=100;draw()};
 $("links").innerHTML=[["LinkedIn, software","https://www.linkedin.com/jobs/search/?keywords=software%20engineer%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["LinkedIn, AI","https://www.linkedin.com/jobs/search/?keywords=AI%20engineer%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["LinkedIn, data","https://www.linkedin.com/jobs/search/?keywords=data%20engineer%20OR%20data%20scientist%20OR%20data%20analyst%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["Indeed","https://www.indeed.com/jobs?q=software+engineer+new+grad&l=United+States&fromage=1&sort=date"],["Google Jobs","https://www.google.com/search?q=software+engineer+new+grad+2027+jobs&udm=8"],["Handshake","https://app.joinhandshake.com/"],["Jobright","https://jobright.ai/jobs/recommend"],["Glassdoor","https://www.glassdoor.com/Job/index.htm"],["ZipRecruiter","https://www.ziprecruiter.com/jobs-search?search=software+engineer+new+grad&location=United+States&days=1"],["Dice","https://www.dice.com/jobs?q=software+engineer+entry+level&location=United+States"],["Built In","https://builtin.com/jobs/dev-engineering/entry-level"],["Wellfound","https://wellfound.com/jobs"],["Hiring Cafe","https://hiring.cafe/"],["YC Work at a Startup","https://www.workatastartup.com/jobs"]].map(([n,u])=>`<a href="${u}" target="_blank" rel="noopener noreferrer">${n}</a>`).join("");
 load();setInterval(()=>{if(!document.hidden)load()},300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()/1000-D.now>300)load()});
 </script></body></html>
