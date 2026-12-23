@@ -25,7 +25,7 @@ def log(*a): print(datetime.now().strftime("%m-%d %H:%M:%S"), *a, flush=True)
 class Gone(Exception): pass
 class Blocked(Exception): pass
 _gate, _gl = {}, threading.Lock()
-PACE = {"boards-api.greenhouse.io": 0.4}   # seconds between requests, for hosts that limit how fast they are read
+PACE = {"boards-api.greenhouse.io": 0.4, "apply.careers.microsoft.com": 3, "www.google.com": 2, "jobs.apple.com": 1}   # seconds between requests, for hosts that limit how fast they are read
 
 def fetch(url, body=None, timeout=30, tries=2, final=False):
     """Polite GET/POST: at most 4 at a time per host, and a host that says 'slow down' is left alone for an hour."""
@@ -181,12 +181,16 @@ def eightfold_board(host, pages=5):
         for page in range(pages):
             a = {"domain": dom, "query": q, "location": "United States", "start": page * 10, "sort_by": "timestamp"}
             try: got = fetch_json(f"https://{host}/api/pcsx/search?" + urlencode(a))["data"]["positions"]
+            except Blocked:
+                if out: return list(out.values())      # keep what was read; the rest comes next time
+                raise
             except (Gone, KeyError, urllib.error.HTTPError): got = fetch_json(f"https://{host}/api/apply/v2/jobs?" + urlencode({**a, "num": 10})).get("positions") or []
             old = 0
             for x in got:
                 t = float(x.get("postedTs") or x.get("t_update") or x.get("creationTs") or 0); old += t < cut
                 out[str(x["id"])] = J("Microsoft Careers" if name == "Microsoft" else "Company site", name, x.get("name") or "", f"https://{host}/careers/job/{x['id']}", x.get("standardizedLocations") or x.get("locations") or [x.get("location") or ""], t, True, ref=("eightfold", host, str(x["id"])))
-            if len(got) < 10 or old == len(got): break
+            seen = {r[0] for r in DB.q("SELECT ukey FROM urls WHERE ukey LIKE ?", f"eightfold:{host}:%")}
+            if len(got) < 10 or old == len(got) or all(f"eightfold:{host}:{x['id']}" in seen or rules.title_ok(x.get("name") or "") for x in got) and page: break
     return list(out.values())
 def eightfold_detail(host, i):
     dom, name = EIGHTFOLD[host]
@@ -394,7 +398,7 @@ def run_feeds():
     def one(n):
         try: return n, FEEDS[n](), None
         except Exception as e: return n, [], e
-    with cf.ThreadPoolExecutor(5) as ex: res = list(ex.map(one, FEEDS))
+    with cf.ThreadPoolExecutor(6) as ex: res = list(ex.map(one, FEEDS))
     for n, jobs, e in res:
         if e: DB.health(n, False, 0, str(e))
         else: new += ingest(jobs); DB.health(n, True, len(jobs))
