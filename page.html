@@ -17,13 +17,14 @@ nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 12px}nav button[aria-press
 .act{grid-column:3;grid-row:1/3;display:flex;flex-direction:column;gap:6px;align-items:stretch;min-width:150px}.apply{background:var(--accent);color:var(--on);border-radius:7px;padding:6px 11px;text-align:center;text-decoration:none;font-weight:600}
 .tick{display:flex;gap:7px;align-items:center;justify-content:center;cursor:pointer;border:1px solid var(--line);border-radius:7px;padding:6px 10px;white-space:nowrap}.tick input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:92vw;background:var(--ink);color:var(--bg);border-radius:9px;padding:10px 16px;box-shadow:0 4px 18px #0005}#toast button{margin-left:10px}#toast button{color:var(--ink)}
+dialog{max-width:520px;width:calc(100% - 32px);border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--ink);padding:20px 24px}dialog::backdrop{background:#0008}dialog h2{color:var(--ink);font-size:18px;margin:0 0 8px}dialog p{margin:8px 0}dialog a{color:var(--accent)}dialog li{margin:7px 0}dialog ol{padding-left:20px}dialog input[type=password]{width:min(300px,100%)}dialog .go{background:var(--accent);color:var(--on);font-weight:600}dialog hr{border:0;border-top:1px solid var(--line);margin:16px 0}#pstat:empty{display:none}#pstat{font-weight:600}
 .act div{display:flex;gap:6px}.act .why{flex-direction:column;border-top:1px solid var(--line);padding-top:7px}.act div button{flex:1;padding:4px 8px;font-size:13px}details{grid-column:2;font-size:13px;color:var(--mute)}summary{cursor:pointer}details a{color:var(--accent);overflow-wrap:anywhere}
 .bad{color:var(--bad)}.new{color:var(--accent);font-weight:600}.empty{padding:40px;text-align:center;color:var(--mute)}
 table{border-collapse:collapse;font-size:13px;width:100%}td{border-top:1px solid var(--line);padding:5px 8px 5px 0;vertical-align:top}.links a{color:var(--accent);margin-right:14px;display:inline-block}
 section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
 @media(max-width:640px){.job{grid-template-rows:none;grid-template-columns:44px 1fr}.act{grid-column:1/3;grid-row:auto;flex-direction:row;flex-wrap:wrap}.act .why{flex:1 0 100%}.act>*{flex:1}details{grid-column:1/3}}
 </style></head><body><main>
-<header><h1>Morning Board</h1><div><span class="mute" id="state" role="status"></span> <button id="exp">Back up</button> <button id="imp">Import</button><input type="file" id="file" accept=".json" hidden></div></header>
+<header><h1>Morning Board</h1><div><span class="mute" id="state" role="status"></span> <button id="sync">Sync</button><input type="file" id="file" accept=".json" hidden></div></header>
 <nav id="tabs"></nav>
 <div class="filters"><input id="q" type="search" placeholder="Search title, company, place or skill" aria-label="Search">
 <select id="track" aria-label="Track"><option value="">All tracks</option><option>Software Engineer</option><option>AI Engineer</option><option>ML Engineer</option><option>Data Engineer</option><option>Data Scientist</option><option>Data Analyst</option></select>
@@ -32,7 +33,15 @@ section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
 <div id="kinds" class="days" role="group" aria-label="Reason" hidden></div><div id="note" class="mute" style="margin-top:8px"></div><div id="list"></div>
 <section><h2 style="margin-top:0">Search these yourself</h2><p class="mute">These need your login or don't allow scripts. Each link opens a search, filtered to recent posts where the site supports it.</p><div class="links" id="links"></div></section>
 <section><details style="font-size:14px"><summary>Where the jobs come from</summary><table id="src"></table></details></section>
-</main><div id="toast" role="status" hidden></div><script>
+</main><div id="toast" role="status" hidden></div>
+<dialog id="panel" aria-labelledby="pt"><h2 id="pt">Keep my lists everywhere</h2><p id="pstat" role="status"></p>
+<form id="pform"><p>Your Applied, Saved and Skipped lists are kept in a private GitHub repository that only you can open. Set it up once, then enter the same key in any other browser.</p>
+<ol><li><a href="https://github.com/new?name=morning-board-data&amp;visibility=private" target="_blank" rel="noopener noreferrer">Create the private repository</a>. Keep the name <b>morning-board-data</b> and choose <b>Private</b>.</li>
+<li><a href="https://github.com/settings/personal-access-tokens/new?name=Morning+Board&amp;description=Saves+my+lists&amp;expires_in=366&amp;contents=write" target="_blank" rel="noopener noreferrer">Create a key</a>. Under Repository access choose <b>Only select repositories</b> and pick <b>morning-board-data</b>. Under Permissions, set <b>Contents</b> to <b>Read and write</b>.</li>
+<li>Paste the key here. It stays in this browser and is sent only to GitHub.</li></ol>
+<input type="text" name="username" autocomplete="username" value="morning-board" hidden><input type="password" id="pkey" name="password" autocomplete="current-password" placeholder="github_pat_..." aria-label="Key" required> <button class="go">Connect</button></form>
+<div id="pon" hidden><button id="snow">Sync now</button> <button id="soff">Disconnect this browser</button></div>
+<hr><p class="mute">Or keep a copy yourself</p><p><button id="exp">Back up to a file</button> <button id="imp">Import a file</button></p><p><button id="pclose">Close</button></p></dialog><script>
 const $=i=>document.getElementById(i),esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),href=u=>/^https?:\/\//.test(u)?esc(u):"#";
 let asking=null,skipKind="all";
 let D={jobs:[],state:{},sources:[]},tab="new",limit=100,open=new Set();
@@ -93,9 +102,39 @@ document.addEventListener("click",async e=>{const b=e.target.closest("button");i
 const say=t=>{$("toast").textContent=t;$("toast").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,8000)};
 $("file").onchange=async e=>{try{const m=JSON.parse(await e.target.files[0].text());if(!m.mine&&!m.applied_keys)throw 0;
  for(const[k,v]of Object.entries(m.mine||{}))if(!mine[k]||v.at>mine[k].at)mine[k]=v;appliedKeys=[...new Set([...appliedKeys,...(m.applied_keys||[])])];appliedUrls=[...new Set([...appliedUrls,...(m.applied_urls||[])])];
- const ok=store();await load();say(ok?"Imported. Your past applications are under Applied.":"This browser would not save it.")}catch{say("That file is not a Morning Board backup.")}e.target.value=""};
+ const ok=store();await load();syncSoon();$("panel").close();say(ok?"Imported. Your past applications are under Applied.":"This browser would not save it.")}catch{say("That file is not a Morning Board backup.")}e.target.value=""};
 window.addEventListener("storage",()=>{read();load()});
-let timer;async function mark(id,to,quiet,why){const j=D.jobs.find(x=>x.id==id),was=j.status,wasWhy=j.why;const at=Date.now()/1000,{status,status_at,why:_,...job}=j;j.why=to=="hidden"?why||"match":undefined;mine[id]={status:to,why:j.why,at,job:to?job:undefined};const ok=store();j.status=to;j.status_at=at;draw();if(ok)load();clearTimeout(timer);
+// Sync: one JSON file in the owner's private repository. For each job the latest choice wins, so browsers can be used in any order.
+const REPO=location.hostname.split(".")[0]+"/morning-board-data",API="https://api.github.com/repos/"+REPO;
+let synced=0,syncing=null,again=false,syncErr="",later;const token=()=>{try{return localStorage.mbKey||""}catch{return""}};
+const gh=(u,o={})=>fetch(API+u,{cache:"no-store",...o,headers:{Authorization:"Bearer "+token(),Accept:"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"}});
+const enc=t=>{const b=new TextEncoder().encode(t);let r="";for(let i=0;i<b.length;i+=8192)r+=String.fromCharCode(...b.subarray(i,i+8192));return btoa(r)},dec=t=>new TextDecoder().decode(Uint8Array.from(atob(t.replace(/\s/g,"")),c=>c.charCodeAt(0)));
+const slim=m=>{if(!m.job)return m;const j=m.job,o={};for(const k of["company","title","url","locations","posted","exact","source","sources","track","score","sponsor","salary","big"])o[k]=j[k];return{...m,job:o}},full=j=>j&&{others:[],flags:[],parts:{},have:[],gaps:[],locations:[],sources:[],bucket:"match",read:true,...j};
+const absorb=m=>{let n=0;for(const[k,v]of Object.entries(m.mine||{}))if(v&&typeof v=="object"&&(!mine[k]||v.at>mine[k].at)){mine[k]={...v,job:full(v.job)};n++}
+ const u=(a,b)=>[...new Set([...a,...(b||[])])],x=appliedKeys.length+appliedUrls.length;appliedKeys=u(appliedKeys,m.applied_keys);appliedUrls=u(appliedUrls,m.applied_urls);return n+appliedKeys.length+appliedUrls.length-x};
+const oops=m=>Object.assign(new Error(m),{shown:true});
+async function syncOnce(){for(let t=0;t<4;t++){let sha,remote={};const r=await gh("/contents/lists.json");
+  if(r.status==401)throw oops("GitHub did not accept the key. It may have expired. Disconnect, then create a new one.");
+  if(r.status==404){const q=await gh("");if(!q.ok)throw oops("The key cannot open morning-board-data. Check the repository name and that the key is allowed to use it.");if(!(await q.json()).private)throw oops("morning-board-data is public. Make it private first, so nobody can see your applications.")}
+  else if(!r.ok)throw oops("GitHub answered with error "+r.status+". Your lists are safe in this browser and will sync later.");
+  else{const f=await r.json();sha=f.sha;try{remote=JSON.parse(dec(f.content))}catch{throw oops("The saved file could not be read, so nothing was changed.")}}
+  if(!sha||!sessionStorage.mbPrivate){const q=await gh("");if(q.ok&&!(await q.json()).private)throw oops("morning-board-data is public. Make it private first, so nobody can see your applications.");sessionStorage.mbPrivate=1}
+  read();if(absorb(remote)){store();await load()}
+  const old=remote.mine||{},newer=Object.entries(mine).some(([k,v])=>!old[k]||v.at>old[k].at)||appliedKeys.length>(remote.applied_keys||[]).length||appliedUrls.length>(remote.applied_urls||[]).length;if(!newer)return;
+  const body=JSON.stringify({mine:Object.fromEntries(Object.entries(mine).map(([k,v])=>[k,slim(v)])),applied_keys:appliedKeys,applied_urls:appliedUrls});
+  const w=await gh("/contents/lists.json",{method:"PUT",body:JSON.stringify({message:"Update lists",content:enc(body),sha})});if(w.ok)return;
+  if(w.status==409||w.status==422){await new Promise(z=>setTimeout(z,400*(t+1)));continue}
+  throw oops(w.status==403||w.status==404?"The key can read but not save. Give it Contents: Read and write.":"GitHub answered with error "+w.status+". Your lists are safe in this browser and will sync later.")}
+ throw oops("Another browser was saving at the same time. It will try again.")}
+function sync(){if(!token())return Promise.resolve();if(syncing){again=true;return syncing}
+ syncing=syncOnce().then(()=>{synced=Date.now();syncErr=""},e=>{syncErr=e.shown?e.message:"Could not reach GitHub. Your lists are safe in this browser and will sync later."}).then(()=>{syncing=null;panel();if(again){again=false;return sync()}});panel();return syncing}
+const syncSoon=()=>{if(token()){clearTimeout(later);later=setTimeout(sync,1200)}};
+function panel(){const on=!!token();$("pform").hidden=on;$("pon").hidden=!on;$("pstat").textContent=syncErr||(on?(syncing?"Syncing...":synced?"Synced. Your lists are saved to your private GitHub repository.":"Connected."):"");$("pstat").className=syncErr?"bad":"";$("sync").textContent=!on?"Sync":syncErr?"Sync problem":syncing&&!synced?"Syncing...":"Synced"}
+$("sync").onclick=()=>{panel();$("panel").showModal()};$("pclose").onclick=()=>$("panel").close();$("snow").onclick=()=>sync();
+$("soff").onclick=()=>{try{localStorage.removeItem("mbKey");delete sessionStorage.mbPrivate}catch{}syncErr="";synced=0;panel()};
+$("pform").onsubmit=async e=>{e.preventDefault();const v=$("pkey").value.trim();if(!v.startsWith("github_pat_")){syncErr=v.startsWith("ghp_")?"That key can reach all your repositories. Use the link in step 2 to make one for morning-board-data only.":"That does not look like a GitHub key. It starts with github_pat_.";return panel()}
+ try{localStorage.mbKey=v}catch{syncErr="This browser would not save the key.";return panel()}syncErr="";delete sessionStorage.mbPrivate;await sync();if(syncErr){const m=syncErr;localStorage.removeItem("mbKey");syncErr=m;panel()}else $("pkey").value=""};
+let timer;async function mark(id,to,quiet,why){const j=D.jobs.find(x=>x.id==id),was=j.status,wasWhy=j.why;const at=Date.now()/1000,{status,status_at,why:_,...job}=j;j.why=to=="hidden"?why||"match":undefined;mine[id]={status:to,why:j.why,at,job:to?job:undefined};const ok=store();j.status=to;j.status_at=at;draw();if(ok){load();syncSoon()}clearTimeout(timer);
  if(!ok)$("toast").textContent="This browser would not save that. Turn off private browsing.";
  else if(!quiet){$("toast").innerHTML=`<span>${esc(j.title)}: ${to=="applied"?"moved to Applied":to=="hidden"?(why=="citizen"&&!j.big?`skipped. New jobs from ${esc(j.company)} will be hidden too`:"skipped"):to=="saved"?"saved":"moved back"}</span> <button id="undo">Undo</button>`;$("undo").onclick=e=>{e.stopPropagation();$("toast").hidden=true;mark(id,was,true,wasWhy)}}
  $("toast").hidden=!!quiet&&ok;timer=setTimeout(()=>$("toast").hidden=true,8000)}
@@ -103,5 +142,6 @@ document.addEventListener("change",e=>{const i=e.target.dataset.tick;if(i)mark(i
 document.addEventListener("toggle",e=>{const i=e.target.dataset?.d;if(i)e.target.open?open.add(i):open.delete(i)},true);
 $("q").oninput=()=>{limit=100;draw()};$("pick").onchange=e=>{if(/^20\d\d-\d\d-\d\d$/.test(e.target.value))setDay(e.target.value)};$("days").onchange=e=>setDay(e.target.value);for(const k of["track","score"])$(k).onchange=()=>{try{localStorage["f_"+k]=$(k).value}catch{}limit=100;draw()};
 $("links").innerHTML=[["LinkedIn, software","https://www.linkedin.com/jobs/search/?keywords=software%20engineer%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["LinkedIn, AI","https://www.linkedin.com/jobs/search/?keywords=AI%20engineer%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["LinkedIn, data","https://www.linkedin.com/jobs/search/?keywords=data%20engineer%20OR%20data%20scientist%20OR%20data%20analyst%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["Indeed","https://www.indeed.com/jobs?q=software+engineer+new+grad&l=United+States&fromage=1&sort=date"],["Google Jobs","https://www.google.com/search?q=software+engineer+new+grad+2027+jobs&udm=8"],["Handshake","https://app.joinhandshake.com/"],["Jobright","https://jobright.ai/jobs/recommend"],["Glassdoor","https://www.glassdoor.com/Job/index.htm"],["ZipRecruiter","https://www.ziprecruiter.com/jobs-search?search=software+engineer+new+grad&location=United+States&days=1"],["Dice","https://www.dice.com/jobs?q=software+engineer+entry+level&location=United+States"],["Built In","https://builtin.com/jobs/dev-engineering/entry-level"],["Wellfound","https://wellfound.com/jobs"],["Hiring Cafe","https://hiring.cafe/"],["YC Work at a Startup","https://www.workatastartup.com/jobs"]].map(([n,u])=>`<a href="${u}" target="_blank" rel="noopener noreferrer">${n}</a>`).join("");
-load();setInterval(()=>{if(!document.hidden)load()},300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()/1000-D.now>300)load()});
+panel();load().then(sync);document.addEventListener("visibilitychange",()=>{if(!document.hidden&&Date.now()-synced>30000)sync()});setInterval(()=>{if(!document.hidden)sync()},300000);
+setInterval(()=>{if(!document.hidden)load()},300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()/1000-D.now>300)load()});
 </script></body></html>
