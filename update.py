@@ -419,8 +419,8 @@ def read_page(url):
 
 def run_pages():
     now = time.time()
-    rows = DB.q("SELECT * FROM jobs WHERE ref IS NULL AND descr IS NULL AND (live IS NULL OR live=1) AND tried<? AND posted>? ORDER BY tried, posted DESC LIMIT 200", now - DAY / 2, now - CFG["keep_days"] * DAY)
-    rows = [r for r in rows if json.loads(r["verdict"])["bucket"] != "filtered" and not any(n in r["url"] for n in NO_READ)]
+    rows = DB.q("SELECT * FROM jobs WHERE ref IS NULL AND descr IS NULL AND (live IS NULL OR live=1) AND tried<? AND posted>? ORDER BY tried, posted DESC", now - DAY / 2, now - CFG["keep_days"] * DAY)
+    rows = [r for r in rows if json.loads(r["verdict"])["bucket"] != "filtered" and not any(n in r["url"] for n in NO_READ)][:200]
     tally = {}
     def one(r):
         up = {"tried": time.time()}; how = "unread"
