@@ -2,7 +2,7 @@
 import datetime, html, re
 
 TARGET = re.compile(r"""\b(software\s+(development\s+)?(engineer|developer)|software\s+engineering|sde|swe|mts|
- member\s+of\s+technical\s+staff|(back[\s-]?end|full[\s-]?stack|platform|web|application|applications|api|cloud|infrastructure|java|python)\s+(software\s+)?(engineer|developer)|product\s+(software\s+)?engineer|
+ member\s+of\s+technical\s+staff|(back[\s-]?end|full[\s-]?stack|platform|web|api|cloud|infrastructure|java|python)\s+(software\s+)?(engineer|developer)|product\s+(software\s+)?engineer|applications?\s+developer|
  (gen(erative)?\s*)?ai(/ml)?\s+(software\s+|platform\s+|application\s+|solutions\s+)?(engineer|developer)|(llm|nlp|mlops|ml|machine\s+learning|deep\s+learning|applied\s+ai|forward\s+deployed)\s+(software\s+|platform\s+)?(engineer|developer|scientist)|
  ml/ai\s+engineer|applied\s+scientist|data\s+(engineer|scientist|analyst|science|analytics)|analytics\s+engineer|(business\s+intelligence|bi)\s+(analyst|engineer|developer)|(product|business\s+data)\s+analyst|
  (new|university|college)\s+grad(uate)?\b.*\b(engineer|developer|scientist|technology|software))\b""", re.I | re.X)
@@ -180,7 +180,8 @@ def assess(job, cfg):
     nc = norm_company(job["company"])
     if nc in {norm_company(x) for x in cfg.get("avoid_companies", [])}: return drop("Company on your avoid list")
     where = us_check(job["locations"])
-    if where == "foreign": return drop("Outside the US")
+    if where == "foreign" or re.search(r"\((\s*[mfwdxh]\s*[/|]){1,3}\s*[mfwdxh]\s*\)", title, re.I): return drop("Outside the US")
+    if where == "unclear" and d and not (US_WORD.search(d) or re.search(rf"\b({STATES})\b|\$\s?\d|401\s?\(?k", d)): return drop("Location looks outside the US")
     if where == "unclear": out["flags"].append("Check location")
     hint = job.get("sponsor_hint") or ""
     rep = hint if hint.startswith("Reposted") else None
@@ -206,7 +207,7 @@ def assess(job, cfg):
         elif "Offers Sponsorship" in hint: out["sponsor"] = "Yes (per feed)"
         elif known: out["sponsor"] = "Not checked, known H-1B sponsor"
         out["flags"].append("Could not read the posting: check citizenship, sponsorship and start date")
-        return drop(rep) if rep and not is_big(nc) else out
+        return drop(rep) if rep and not (is_big(nc) and newgrad and out["bucket"] == "match") else out      # an unread repost is kept only for new-grad roles at large employers
 
     d = re.sub(r"(?i)[^.\n]*sponsor[^.\n]*export licen[sc]e[^.\n]*", " Mentions export control. ", d)
     q = _find(CITIZEN, d) or citizen_line(d)
