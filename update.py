@@ -297,9 +297,9 @@ def board(portal, b):
     if portal == "ashby": return [ashby_job(b, x) for x in fetch_json(f"https://api.ashbyhq.com/posting-api/job-board/{b}?includeCompensation=true")["jobs"] if x.get("isListed", True)]
     if portal == "workable": return [workable_job(b, x) for x in fetch_json(f"https://apply.workable.com/api/v1/widget/accounts/{b}?details=true")["jobs"]]
 def wd_base(b): t, w, s = b.split("|"); return f"https://{t}.{w}.myworkdayjobs.com", t, s
-def workday_board(b):
+def workday_board(b, queries=None):
     base, t, s = wd_base(b); out = {}
-    for q in CFG["workday_searches"]:
+    for q in queries or CFG["workday_searches"]:
         for x in fetch_json(f"{base}/wday/cxs/{t}/{s}/jobs", {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": q}).get("jobPostings", []):
             p, m = x.get("externalPath"), re.search(r"(\d+)(\+?) Days? Ago", x.get("postedOn") or "", re.I)
             n = 0 if "Today" in (x.get("postedOn") or "") else 1 if "Yesterday" in (x.get("postedOn") or "") else (int(m[1]) if m and not m[2] else 31)
@@ -334,6 +334,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS sources(name TEXT PRIMARY KEY, ok INT, at REAL, count INT, note TEXT);
         CREATE TABLE IF NOT EXISTS history(k TEXT PRIMARY KEY, first REAL);
         CREATE TABLE IF NOT EXISTS more(portal TEXT, name TEXT, checked REAL DEFAULT 0, hits INT DEFAULT 0, dead INT DEFAULT 0, PRIMARY KEY(portal,name));
+        CREATE TABLE IF NOT EXISTS looked(job INTEGER PRIMARY KEY, at REAL);
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);""")
     @contextlib.contextmanager
     def tx(self):
@@ -622,13 +623,85 @@ def run_pages():
     with cf.ThreadPoolExecutor(8) as ex: list(ex.map(one, rows))
     for h, v in sorted(tally.items(), key=lambda x: -len(x[1])): log("page", h, {k: v.count(k) for k in set(v)})
 
+# Some lists link only to their own page or to a bare application form. Look for the same job on the employer's own site.
+COMMON = {"new", "grad", "grads", "graduate", "college", "entry", "level", "early", "career", "university", "start", "bs", "ms"}
+def words(t):
+    t = re.sub(r"(?i)\s*job details /.*$", "", t); t = re.sub(r"\b202\d\b|[()\[\]]", " ", t)
+    return frozenset(rules.norm_title(t).split()) - COMMON
+def company_keys(c):
+    s = re.sub(r"[^a-z0-9]", "", c.lower())
+    return {k for k in (s, re.sub(r"(inc|llc|corp|corporation|ltd)$", "", s), rules.norm_company(re.sub(r"[-_.]", " ", c))) if len(k) > 2}
+def tiktok(title):
+    q = urllib.request.Request("https://api.lifeattiktok.com/api/v1/public/supplier/search/job/posts", json.dumps(dict(recruitment_id_list=[], job_category_id_list=[], subject_id_list=[], location_code_list=[], keyword=title, limit=40, offset=0)).encode(),
+                               {"User-Agent": UA, "Content-Type": "application/json", "website-path": "tiktok"})
+    with urllib.request.urlopen(q, timeout=30, context=SSL) as r: d = json.loads(r.read())
+    time.sleep(0.5)
+    return [J("TikTok Careers", "TikTok", x["title"], f"https://lifeattiktok.com/search/{x['id']}", [(x.get("city_info") or {}).get("en_name") or ""], None, desc="\n".join(rules.to_text(x.get(k)) for k in ("description", "requirement") if x.get(k)))
+            for x in (d.get("data") or {}).get("job_post_list") or []]
+
+def run_originals():
+    now = time.time()
+    rows = [r for r in DB.q("SELECT * FROM jobs WHERE descr IS NULL AND (live IS NULL OR live=1) AND posted>? AND id NOT IN (SELECT job FROM looked WHERE at>?) ORDER BY posted DESC", now - CFG["keep_days"] * DAY, now - DAY / 2) if json.loads(r["verdict"])["bucket"] != "filtered"][:250]
+    index, cache, tally = {}, {}, {}
+    for (p, b), n in list(NAMES.items()):
+        for k in company_keys(n): index.setdefault(k, set()).add((p, b))
+    for r in DB.q("SELECT portal,name FROM more WHERE dead=0"):
+        for k in company_keys(r["name"]): index.setdefault(k, set()).add((r["portal"], r["name"]))
+    def listed(p, b, title):
+        k = (p, b, title if p == "workday" else "")
+        if k not in cache: cache[k] = workday_board(b, [re.sub(r"[^\w+#]+", " ", title)]) if p == "workday" else board(p, b)
+        return cache[k]
+    def find(r):
+        locs = json.loads(r["locations"]); w = words(r["title"]); keys = company_keys(r["company"])
+        m = re.search(r"greenhouse\.io/embed/job_app\?|[?&]gh_jid=", r["url"]); m = m and re.search(r"[?&](?:token|gh_jid)=(\d+)", r["url"])
+        spots = sorted({x for k in keys for x in index.get(k, ()) if x[0] in ("greenhouse", "ashby", "lever", "workable", "workday")})[:6]
+        if m:
+            f = re.search(r"[?&]for=([\w-]+)", r["url"])
+            for b in dict.fromkeys(([f[1]] if f else []) + [b for p, b in spots if p == "greenhouse"] + sorted(keys, key=len)):
+                try: return detail(("greenhouse", b, m[1]))
+                except Gone: continue
+        near = lambda j: any(len(c) > 2 and c in " ".join(j["locations"]).lower() for c in (l.split(",")[0].split("(")[0].strip().lower() for l in locs) if c not in ("united states", "usa"))
+        for p, b in ([("tiktok", "")] if keys & {"tiktok"} else spots):
+            try: found = tiktok(re.sub(r"\s+", " ", r["title"])) if p == "tiktok" else listed(p, b, r["title"])
+            except (Gone, Blocked): continue
+            except Exception as e: tally[f"{p} {type(e).__name__} {getattr(e, 'code', '')}"] = tally.get(f"{p} {type(e).__name__} {getattr(e, 'code', '')}", 0) + 1; continue
+            same = [j for j in found if j["url"] and words(j["title"]) == w and rules.us_check(j["locations"]) != "foreign"]
+            hit = next((j for j in same if near(j)), same[0] if len(same) == 1 and len(w) > 2 and p != "tiktok" else None)
+            if hit: return hit if hit.get("desc") else detail(hit["ref"])
+    def one(r):
+        try: j = find(r)
+        except (Gone, Blocked): j = None
+        except Exception as e: j = None; tally[type(e).__name__] = tally.get(type(e).__name__, 0) + 1
+        with DB.tx() as c:
+            c.execute("INSERT OR REPLACE INTO looked VALUES(?,?)", (r["id"], time.time()))
+            if not j or not j.get("desc"): return
+            tally["found"] = tally.get("found", 0) + 1; uk = url_key(j["url"])
+            own = c.execute("SELECT job FROM urls WHERE ukey=? AND job IN (SELECT id FROM jobs)", (uk,)).fetchone()
+            if own and own[0] != r["id"]:      # already listed from the employer's site, so keep one entry
+                c.execute("UPDATE urls SET job=? WHERE job=?", (own[0], r["id"])); c.execute("DELETE FROM jobs WHERE id=?", (r["id"],)); tally["merged"] = tally.get("merged", 0) + 1; return
+            up = dict(url=j["url"], descr=j["desc"], live=1, checked=time.time(), ref=json.dumps(j["ref"]) if j.get("ref") else None, source=j["source"], sources=json.dumps([j["source"]] + [x for x in json.loads(r["sources"]) if x != j["source"]]))
+            if j["posted"]: up.update(posted=min(j["posted"], time.time()), exact=int(j["exact"]))
+            if j.get("salary_text"): up["salary_text"] = j["salary_text"]
+            c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), r["id"]))
+            c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", (uk, r["id"], j["url"]))
+            c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(c.execute("SELECT * FROM jobs WHERE id=?", (r["id"],)).fetchone()), r["id"]))
+    with cf.ThreadPoolExecutor(6) as ex: list(ex.map(one, rows))
+    log(f"originals: looked for {len(rows)}", tally, f"{time.time() - now:.0f}s")
+
+def doc_id(r): return hashlib.sha1(r["jkey"].encode()).hexdigest()[:14]
+def write_docs(site):
+    """One small text file per listed job, opened by the page when the description is asked for."""
+    d = site / "d"; d.mkdir(exist_ok=True)
+    for r in DB.q("SELECT jkey,descr,verdict FROM jobs WHERE descr IS NOT NULL AND posted>?", time.time() - CFG["keep_days"] * DAY):
+        if json.loads(r["verdict"] or "{}").get("bucket") != "filtered": (d / (doc_id(r) + ".txt")).write_text(r["descr"])
+
 def cycle(force=False):
     now = time.time(); due = lambda k, m: force or now - float(DB.meta(k) or 0) >= CFG[m] * 60
     n = run_feeds(); note_feeds(); run_pages(); run_details()
     if due("boards3", "minutes_between_company_board_checks"):
         n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards3", now)
     if due("workday2", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday2", now)
-    n += run_more(); run_details()
+    n += run_more(); run_details(); run_originals()
     prune(); STATE.update(phase="", last=time.time()); log(f"pass finished, {n} new"); return n
 
 # ---------- page ----------
@@ -637,7 +710,7 @@ def jobs_json():
     for u in DB.q("SELECT job,url FROM urls"): links.setdefault(u["job"], []).append(u["url"])
     for r in DB.q("SELECT * FROM jobs WHERE posted>?", time.time() - CFG["keep_days"] * DAY):
         v = json.loads(r["verdict"] or "{}")
-        out.append({**{k: r[k] for k in ("id", "company", "title", "url", "posted", "exact", "first_seen", "source", "live", "checked")}, "key": r["jkey"], "locations": json.loads(r["locations"]), "sources": json.loads(r["sources"]), "read": bool(r["descr"]), "others": [u for u in links.get(r["id"], []) if u != r["url"]][:8],
+        out.append({**{k: r[k] for k in ("id", "company", "title", "url", "posted", "exact", "first_seen", "source", "live", "checked")}, "key": r["jkey"], "doc": doc_id(r) if r["descr"] and v.get("bucket") != "filtered" else None, "locations": json.loads(r["locations"]), "sources": json.loads(r["sources"]), "read": bool(r["descr"]), "others": [u for u in links.get(r["id"], []) if u != r["url"]][:8],
                     **{k: v.get(k) for k in ("track", "bucket", "reason", "flags", "score", "parts", "have", "gaps", "sponsor", "quote", "salary", "reposted", "big")}})
     out.sort(key=lambda j: (-j["posted"], -j["first_seen"]))
     return {"jobs": out, "sources": [dict(r) for r in DB.q("SELECT * FROM sources ORDER BY name")], "now": time.time(), "page": PAGE}
@@ -667,7 +740,7 @@ def main():
             else: seen[k] = r["id"]; c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", (k, r["id"], r["url"]))
     rejudge_all(); cycle(force=a.all)
     site = HOME / "site"; site.mkdir(exist_ok=True); d = jobs_json()
-    (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); (site / "index.html").write_text((HOME / "page.html").read_text().replace("__PAGE__", PAGE))
+    write_docs(site); (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); (site / "index.html").write_text((HOME / "page.html").read_text().replace("__PAGE__", PAGE))
     DB.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); DB.db.close()
     for r in d["sources"]: print("OK  " if r["ok"] else "FAIL", r["name"], r["count"], r["note"])
     print(len(d["jobs"]), "jobs written")

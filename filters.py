@@ -80,9 +80,10 @@ def us_check(locs):
 def to_text(h):
     if not h: return ""
     h = html.unescape(h) if "&lt;" in h else h
+    h = re.sub(r"(?i)<li\b[^>]*>", "\n\u2022 ", h)
     h = re.sub(r"(?i)<(br|/p|/li|/h\d|/div|/ul|/tr)[^>]*>", "\n", h)
     t = html.unescape(re.sub(r"<[^>]+>", " ", h)).replace("\xa0", " ").replace("’", "'").replace("–", "-").replace("—", "-")
-    return re.sub(r"\n\s*\n+", "\n", re.sub(r"[ \t]+", " ", t)).strip()
+    return re.sub(r"\u2022\s*\n\s*", "\u2022 ", re.sub(r"\n\s*\n+", "\n", re.sub(r"[ \t]+", " ", t))).strip()
 
 def title_ok(title):
     """Cheap first pass, applied before anything is fetched. Returns a reason to drop, or None."""
@@ -171,7 +172,7 @@ def citizen_line(d):
 
 def assess(job, cfg):
     """job: title, company, locations, desc (text or ''), salary_text, sponsor_hint. Returns a dict for the page."""
-    title, d = job["title"], job.get("desc") or ""
+    title, d = job["title"], (job.get("desc") or "").replace("\u2022 ", "")
     out = dict(track=track(title), bucket="match", reason=None, flags=[], score=None, parts={}, have=[], gaps=[], sponsor="Not stated", quote=None, salary=None, reposted=False, big=is_big(norm_company(job["company"])))
     def drop(why, quote=None):
         out.update(bucket="filtered", reason=why, quote=quote); return out
