@@ -36,9 +36,10 @@ section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
 const $=i=>document.getElementById(i),esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";"),href=u=>/^https?:\/\//.test(u)?esc(u):"#";
 let D={jobs:[],state:{},sources:[]},tab="new",limit=100,open=new Set();
 let prev=0;try{prev=+localStorage.lastVisit||0;localStorage.lastVisit=Date.now()/1000;for(const k of["track","score"])if(localStorage["f_"+k])$(k).value=localStorage["f_"+k]}catch{}
-const T={new:["New jobs",j=>!j.status&&j.bucket=="match"&&j.live!==0&&j.read],unread:["Not checked",j=>!j.status&&j.bucket=="match"&&j.live!==0&&!j.read],saved:["Saved",j=>j.status=="saved"],archive:["Archive",j=>j.status=="applied"||j.status=="hidden"],risk:["Sponsorship risk",j=>!j.status&&j.bucket=="risk"&&j.live!==0],filtered:["Filtered out",j=>!j.status&&(j.bucket=="filtered"||j.live===0)]};
+const T={new:["New jobs",j=>!j.status&&j.bucket=="match"&&j.live!==0&&j.read],unread:["Not checked",j=>!j.status&&j.bucket=="match"&&j.live!==0&&!j.read],saved:["Saved",j=>j.status=="saved"],applied:["Applied",j=>j.status=="applied"],risk:["Sponsorship risk",j=>!j.status&&j.bucket=="risk"&&j.live!==0],filtered:["Filtered out",j=>!j.status&&(j.bucket=="filtered"||j.live===0)],skipped:["Skipped",j=>j.status=="hidden"]};
 const ago=t=>{const m=Math.max(0,(D.now-t)/60);return m<1?"just now":m<60?Math.round(m)+" min ago":m<1440?Math.round(m/60)+" h ago":Math.round(m/1440)+" d ago"};
 const dayOf=t=>{const d=new Date(t*1000),n=new Date(D.now*1000),k=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()),g=Math.round((k(n)-k(d))/864e5);const s=d.toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"});return g==0?"Today, "+s:g==1?"Yesterday, "+s:s};
+const past=()=>tab=="applied"||tab=="skipped";
 let day="7";   // "7", "1" (last 24 hours) or one date
 const key=t=>{const d=new Date(t*1000);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
 const inDay=(j,d)=>d.length>2?key(j.posted)==d:j.posted>D.now-d*86400;
@@ -47,9 +48,9 @@ function dates(base){const n={};base.forEach(j=>{const k=key(j.posted);n[k]=(n[k
  const b=(v,l,c)=>`<button data-day="${v}" aria-pressed="${v==day}">${l} <b>${c}</b></button>`;
  const x=$("dates").scrollLeft;$("dates").innerHTML=b("7","Last 7 days",base.filter(j=>inDay(j,"7")).length)+b("1","Last 24 hours",base.filter(j=>inDay(j,"1")).length)+Object.keys(n).sort().reverse().map(k=>b(k,short(k),n[k])).join("");$("dates").scrollLeft=x}
 const when=j=>j.exact?new Date(j.posted*1000).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})+" ("+ago(j.posted)+")":"date only, no time given";
-function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc=+$("score").value,dated=!["saved","archive"].includes(tab);
+function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc=+$("score").value,dated=!["saved","applied","skipped"].includes(tab);
  const base=D.jobs.filter(j=>T[tab][1](j)&&(!tr||j.track==tr)&&(!sc||(j.score??-1)>=sc)&&(!q||[j.title,j.company,j.locations.join(" "),(j.have||[]).join(" ")].join(" ").toLowerCase().includes(q)));
- if(tab=="archive")$("dates").hidden=true;if(tab=="archive")return[base.sort((a,b)=>(b.status_at||0)-(a.status_at||0)),""];$("dates").hidden=!dated;if(!dated)return[base,""];dates(base);const a=base.filter(j=>inDay(j,day));
+ if(past())$("dates").hidden=true;if(past())return[base.sort((a,b)=>(b.status_at||0)-(a.status_at||0)),""];$("dates").hidden=!dated;if(!dated)return[base,""];dates(base);const a=base.filter(j=>inDay(j,day));
  if(day=="7"&&a.length<15&&tab=="new"){const b=base.filter(j=>j.posted>D.now-14*86400);if(b.length>a.length)return[b,"Fewer than 15 matches in 7 days, so this also shows jobs posted 8-14 days ago."]}return[a,""]}
 function card(j){const s=j.score,tags=[];
  if(j.salary)tags.push(["$"+Math.round(j.salary[0]/1000)+"K-$"+Math.round(j.salary[1]/1000)+"K"]);
@@ -65,13 +66,13 @@ function card(j){const s=j.score,tags=[];
  ${p||j.others.length?`<details data-d="${esc(j.id)}" ${open.has(j.id)?"open":""}><summary>Details</summary>${p?`Score: ${esc(p)}<br>Matching skills: ${esc(j.have.join(", ")||"none found")}<br>Gaps: ${esc(j.gaps.join(", ")||"none found")}<br>`:""}${j.checked&&j.live!=null?"Confirmed "+(j.live?"open ":"closed ")+ago(j.checked)+"<br>":""}${j.others.length?"Other links with this title: "+j.others.map(u=>`<a href="${href(u)}" target="_blank" rel="noopener noreferrer">${esc(new URL(u).hostname)}</a>`).join(", "):""}</details>`:""}</article>`}
 function draw(){$("state").textContent=D.built?"Updated "+ago(D.built):"";
  $("tabs").innerHTML=Object.entries(T).map(([k,[n,f]])=>`<button data-t="${k}" aria-pressed="${k==tab}">${n} ${D.jobs.filter(f).length}</button>`).join("");
- const[js,note]=pick();$("note").textContent=[js.length+(js.length==1?" job":" jobs")+(tab=="archive"?", most recently archived first.":", newest first."),note].join(" ");let h="",last="";
- for(const j of js.slice(0,limit)){const d=tab!="archive"?dayOf(j.posted):j.status_at?dayOf(j.status_at):"From your application tracker";if(d!=last)h+=`<h2>${d}</h2>`;last=d;h+=card(j)}
+ const[js,note]=pick();$("note").textContent=[js.length+(js.length==1?" job":" jobs")+(past()?", most recent first.":", newest first."),note].join(" ");let h="",last="";
+ for(const j of js.slice(0,limit)){const d=!past()?dayOf(j.posted):j.status_at?dayOf(j.status_at):"From your application tracker";if(d!=last)h+=`<h2>${d}</h2>`;last=d;h+=card(j)}
  if(js.length>limit)h+=`<button id="more">Show ${Math.min(100,js.length-limit)} more</button>`;
  if(tab=="unread")$("note").textContent+=" These postings could not be read, so check citizenship, sponsorship and experience before applying.";
  $("list").innerHTML=h||`<div class="empty">Nothing here with these filters.</div>`;
  $("src").innerHTML=D.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.ok?"":"bad"}">${s.ok?s.count.toLocaleString()+" listings":"Failed"}</td><td>${ago(s.at)}</td><td>${esc(s.note)}</td></tr>`).join("")}
-// Your choices live in this browser only. Archived and saved jobs keep a copy, so they stay after the posting ages out.
+// Your choices live in this browser only. Applied, skipped and saved jobs keep a copy, so they stay after the posting ages out.
 let mine={},appliedKeys=[],appliedUrls=[];const read=()=>{try{const m=JSON.parse(localStorage.morningBoard||"{}");mine=m.mine||{};appliedKeys=m.applied_keys||[];appliedUrls=m.applied_urls||[]}catch{}};read();
 const dump=()=>JSON.stringify({mine,applied_keys:appliedKeys,applied_urls:appliedUrls}),store=()=>{try{localStorage.morningBoard=dump();return true}catch{return false}};
 function merge(){const ks=new Set(appliedKeys),us=new Set(appliedUrls),live=new Set();for(const j of D.jobs){live.add(j.key);j.id=j.key;const m=mine[j.key];
@@ -85,11 +86,11 @@ document.addEventListener("click",async e=>{const b=e.target.closest("button");i
 const say=t=>{$("toast").textContent=t;$("toast").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,8000)};
 $("file").onchange=async e=>{try{const m=JSON.parse(await e.target.files[0].text());if(!m.mine&&!m.applied_keys)throw 0;
  for(const[k,v]of Object.entries(m.mine||{}))if(!mine[k]||v.at>mine[k].at)mine[k]=v;appliedKeys=[...new Set([...appliedKeys,...(m.applied_keys||[])])];appliedUrls=[...new Set([...appliedUrls,...(m.applied_urls||[])])];
- const ok=store();await load();say(ok?"Imported. Jobs you applied to are in Archive.":"This browser would not save it.")}catch{say("That file is not a Morning Board backup.")}e.target.value=""};
+ const ok=store();await load();say(ok?"Imported. Your past applications are under Applied.":"This browser would not save it.")}catch{say("That file is not a Morning Board backup.")}e.target.value=""};
 window.addEventListener("storage",()=>{read();load()});
 let timer;async function mark(id,to,quiet){const j=D.jobs.find(x=>x.id==id),was=j.status;const at=Date.now()/1000,{status,status_at,...job}=j;mine[id]={status:to,at,job:to?job:undefined};const ok=store();j.status=to;j.status_at=at;draw();clearTimeout(timer);
  if(!ok)$("toast").textContent="This browser would not save that. Turn off private browsing.";
- else if(!quiet){$("toast").innerHTML=`<span>${esc(j.title)}: ${to=="applied"||to=="hidden"?"moved to Archive":to=="saved"?"saved":"moved back"}</span> <button id="undo">Undo</button>`;$("undo").onclick=e=>{e.stopPropagation();$("toast").hidden=true;mark(id,was,true)}}
+ else if(!quiet){$("toast").innerHTML=`<span>${esc(j.title)}: ${to=="applied"?"moved to Applied":to=="hidden"?"skipped":to=="saved"?"saved":"moved back"}</span> <button id="undo">Undo</button>`;$("undo").onclick=e=>{e.stopPropagation();$("toast").hidden=true;mark(id,was,true)}}
  $("toast").hidden=!!quiet&&ok;timer=setTimeout(()=>$("toast").hidden=true,8000)}
 document.addEventListener("change",e=>{const i=e.target.dataset.tick;if(i)mark(i,e.target.checked?"applied":"")});
 document.addEventListener("toggle",e=>{const i=e.target.dataset?.d;if(i)e.target.open?open.add(i):open.delete(i)},true);
