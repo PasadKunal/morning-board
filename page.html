@@ -9,8 +9,7 @@ h1{font-size:24px;margin:0}h2{font-size:14px;color:var(--mute);margin:26px 0 8px
 button{cursor:pointer}button:hover{border-color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 12px}nav button[aria-pressed=true]{background:var(--accent);color:var(--on);border-color:var(--accent)}
 .filters{display:flex;flex-wrap:wrap;gap:8px}.filters input{flex:1 1 200px}
-#dates{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}#dates[hidden]{display:none}#dates button{flex:none;font-size:13px;padding:5px 10px}#dates b{color:var(--mute);font-weight:600;margin-left:3px}#dates button[aria-pressed=true]{background:var(--soft);border-color:var(--accent)}#dates button[aria-pressed=true] b{color:inherit}
-.pickday{display:inline-flex;align-items:center;gap:8px;margin-top:10px}.pickday input{padding:4px 9px;font-size:13px;color:var(--ink)}
+.days{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-top:10px}.days select{font-weight:600;min-width:210px}.days label{display:inline-flex;gap:8px;align-items:center}.days input{padding:5px 9px;color:var(--ink)}
 .job{grid-template-rows:auto 1fr;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px 16px;margin-bottom:8px;display:grid;grid-template-columns:56px 1fr auto;gap:4px 14px}
 .score{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.3}.score small{display:block;font-size:11px;font-weight:400;color:var(--mute)}.hi{color:var(--accent)}
 .t{font-weight:600;font-size:16px;color:inherit;text-decoration:none;overflow-wrap:anywhere}.t:hover{text-decoration:underline}
@@ -22,15 +21,14 @@ nav{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0 12px}nav button[aria-press
 .bad{color:var(--bad)}.new{color:var(--accent);font-weight:600}.empty{padding:40px;text-align:center;color:var(--mute)}
 table{border-collapse:collapse;font-size:13px;width:100%}td{border-top:1px solid var(--line);padding:5px 8px 5px 0;vertical-align:top}.links a{color:var(--accent);margin-right:14px;display:inline-block}
 section{margin-top:30px;border-top:1px solid var(--line);padding-top:14px}
-@media(max-width:640px){#dates{flex-wrap:nowrap;overflow-x:auto;padding:3px 3px 8px}.job{grid-template-rows:none;grid-template-columns:44px 1fr}.act{grid-column:1/3;grid-row:auto;flex-direction:row}.act>*{flex:1}details{grid-column:1/3}}
+@media(max-width:640px){.job{grid-template-rows:none;grid-template-columns:44px 1fr}.act{grid-column:1/3;grid-row:auto;flex-direction:row}.act>*{flex:1}details{grid-column:1/3}}
 </style></head><body><main>
 <header><h1>Morning Board</h1><div><span class="mute" id="state" role="status"></span> <button id="exp">Back up</button> <button id="imp">Import</button><input type="file" id="file" accept=".json" hidden></div></header>
 <nav id="tabs"></nav>
 <div class="filters"><input id="q" type="search" placeholder="Search title, company, place or skill" aria-label="Search">
 <select id="track" aria-label="Track"><option value="">All tracks</option><option>Software Engineer</option><option>AI Engineer</option><option>ML Engineer</option><option>Data Engineer</option><option>Data Scientist</option><option>Data Analyst</option></select>
 <select id="score" aria-label="Score"><option value="0">Any score</option><option value="80">80 and up</option><option value="65">65 and up</option></select></div>
-<div id="dates" role="group" aria-label="Date"></div>
-<label class="mute pickday">Go to a date <input type="date" id="pick"></label>
+<div class="days"><select id="days" aria-label="Day"></select><label class="mute">or choose a date <input type="date" id="pick"></label></div>
 <div id="note" class="mute" style="margin-top:8px"></div><div id="list"></div>
 <section><h2 style="margin-top:0">Search these yourself</h2><p class="mute">These need your login or don't allow scripts. Each link opens a search, filtered to recent posts where the site supports it.</p><div class="links" id="links"></div></section>
 <section><details style="font-size:14px"><summary>Where the jobs come from</summary><table id="src"></table></details></section>
@@ -42,18 +40,19 @@ const T={new:["New jobs",j=>!j.status&&j.bucket=="match"&&j.live!==0&&j.read],un
 const ago=t=>{const m=Math.max(0,(D.now-t)/60);return m<1?"just now":m<60?Math.round(m)+" min ago":m<1440?Math.round(m/60)+" h ago":Math.round(m/1440)+" d ago"};
 const dayOf=t=>{const d=new Date(t*1000),n=new Date(D.now*1000),k=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()),g=Math.round((k(n)-k(d))/864e5);const s=d.toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"});return g==0?"Today, "+s:g==1?"Yesterday, "+s:s};
 const past=()=>tab=="applied"||tab=="skipped";
-let day="";   // one date, "all", or "" for the newest date that has jobs
+let days={};   // the day chosen for each kind of tab; each starts on today
+const kind=()=>past()?tab:tab=="saved"?"saved":"jobs",getDay=()=>days[kind()]||(tab=="saved"?"all":key(D.now)),setDay=v=>{days[kind()]=v;limit=100;draw()};
 const key=t=>{const d=new Date(t*1000);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
 const stamp=j=>past()?j.status_at||0:j.posted,inDay=(j,d)=>d=="all"||key(stamp(j))==d;
 const short=k=>{const[y,m,d]=k.split("-").map(Number),t=new Date(y,m-1,d),n=new Date(D.now*1000),g=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-t)/864e5);return g==0?"Today":g==1?"Yesterday":t.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})};
-function dates(base){const n={};base.forEach(j=>{const k=key(stamp(j));n[k]=(n[k]||0)+1});const days=Object.keys(n).sort().reverse(),now=key(D.now);n[now]??=0;const d=day||days[0]||now;if(d!="all")n[d]??=0;
- const b=(v,l,c)=>`<button data-day="${v}" aria-pressed="${v==d}">${l} <b>${c}</b></button>`;
- const x=$("dates").scrollLeft;const recent=key(D.now-13*86400);$("pick").value=d=="all"?"":d;$("pick").max=now;$("dates").innerHTML=Object.keys(n).sort().reverse().filter(k=>past()||k>=recent||k==d).map(k=>b(k,short(k),n[k])).join("")+b("all","All dates",base.length);$("dates").scrollLeft=x;return d}
+function dates(base){const n={},now=key(D.now),d=getDay();base.forEach(j=>{const k=key(stamp(j));n[k]=(n[k]||0)+1});n[now]??=0;if(d!="all")n[d]??=0;
+ $("days").innerHTML=Object.keys(n).sort().reverse().map(k=>`<option value="${k}">${short(k)} (${n[k]})</option>`).join("")+`<option value="all">All dates (${base.length})</option>`;$("days").value=d;
+ if(document.activeElement!=$("pick"))$("pick").value=d=="all"?"":d;$("pick").max=now;return d}
 const when=j=>j.exact?new Date(j.posted*1000).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})+" ("+ago(j.posted)+")":"date only, no time given";
 function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc=+$("score").value;
  const base=D.jobs.filter(j=>T[tab][1](j)&&(!tr||j.track==tr)&&(!sc||(j.score??-1)>=sc)&&(!q||[j.title,j.company,j.locations.join(" "),(j.have||[]).join(" ")].join(" ").toLowerCase().includes(q)));
  base.sort((a,b)=>stamp(b)-stamp(a));const d=dates(base);const a=base.filter(j=>inDay(j,d));let note="";
- if(!a.length&&d!="all"){note=!past()&&tab!="saved"&&d<key(D.now-30*86400)?"Postings are kept for 30 days, so there is nothing this far back.":tab=="applied"?"No applications on this date.":"No jobs for this date in this tab."}return[a,note]}
+ if(!a.length&&d!="all"){note=!past()&&tab!="saved"&&d<key(D.now-30*86400)?"Postings are kept for 30 days, so there is nothing this far back.":tab=="applied"?"No applications on this day.":d==key(D.now)?"Nothing yet today. Pick another day above.":"Nothing for this day."}return[a,note]}
 function card(j){const s=j.score,tags=[];
  if(j.salary)tags.push(["$"+Math.round(j.salary[0]/1000)+"K-$"+Math.round(j.salary[1]/1000)+"K"]);
  tags.push(["Resume: "+j.track]);if(j.source!="Tracker")tags.push(["Sponsorship: "+(j.sponsor||"Not stated"),j.sponsor=="No"]);
@@ -67,22 +66,22 @@ function card(j){const s=j.score,tags=[];
  <div class="act">${j.url?"":"<!--"}<a class="apply" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${j.status=="applied"||j.status=="hidden"?"Open":"Apply"}</a>${j.url?"":"-->"}<label class="tick"><input type="checkbox" data-tick="${esc(j.id)}" ${j.status=="applied"?"checked":""}> I applied</label>${j.status?`<button data-s="" data-id="${esc(j.id)}">Move back</button>`:`<div><button data-s="saved" data-id="${esc(j.id)}">Save</button><button data-s="hidden" data-id="${esc(j.id)}">Skip</button></div>`}</div>
  ${p||j.others.length?`<details data-d="${esc(j.id)}" ${open.has(j.id)?"open":""}><summary>Details</summary>${p?`Score: ${esc(p)}<br>Matching skills: ${esc(j.have.join(", ")||"none found")}<br>Gaps: ${esc(j.gaps.join(", ")||"none found")}<br>`:""}${j.checked&&j.live!=null?"Confirmed "+(j.live?"open ":"closed ")+ago(j.checked)+"<br>":""}${j.others.length?"Other links with this title: "+j.others.map(u=>`<a href="${href(u)}" target="_blank" rel="noopener noreferrer">${esc(new URL(u).hostname)}</a>`).join(", "):""}</details>`:""}</article>`}
 function draw(){$("state").textContent=D.built?"Updated "+ago(D.built):"";
- $("tabs").innerHTML=Object.entries(T).map(([k,[n,f]])=>`<button data-t="${k}" aria-pressed="${k==tab}">${n} ${D.jobs.filter(f).length}</button>`).join("");
+ const dy=days.jobs||key(D.now);$("tabs").innerHTML=Object.entries(T).map(([k,[n,f]])=>`<button data-t="${k}" aria-pressed="${k==tab}">${n} ${D.jobs.filter(j=>f(j)&&(["saved","applied","skipped"].includes(k)||(dy=="all"||key(j.posted)==dy))).length}</button>`).join("");
  const[js,note]=pick();$("note").textContent=[js.length+(js.length==1?" job":" jobs")+(past()?", most recent first.":", newest first."),note].join(" ");let h="",last="";
  for(const j of js.slice(0,limit)){const d=(tab=="applied"?"Applied ":"")+dayOf(stamp(j)).replace(/^(Today|Yesterday)/,w=>tab=="applied"?w.toLowerCase():w);if(d!=last)h+=`<h2>${d}</h2>`;last=d;h+=card(j)}
  if(js.length>limit)h+=`<button id="more">Show ${Math.min(100,js.length-limit)} more</button>`;
- if(tab=="unread")$("note").textContent+=" These postings could not be read, so check citizenship, sponsorship and experience before applying.";
- $("list").innerHTML=h||`<div class="empty">Nothing here with these filters.</div>`;
+ if(tab=="unread"&&js.length)$("note").textContent+=" These postings could not be read, so check citizenship, sponsorship and experience before applying.";
+ $("list").innerHTML=h||(note?"":`<div class="empty">Nothing here with these filters.</div>`);
  $("src").innerHTML=D.sources.map(s=>`<tr><td>${esc(s.name)}</td><td class="${s.ok?"":"bad"}">${s.ok?s.count.toLocaleString()+" listings":"Failed"}</td><td>${ago(s.at)}</td><td>${esc(s.note)}</td></tr>`).join("")}
 // Your choices live in this browser only. Applied, skipped and saved jobs keep a copy, so they stay after the posting ages out.
 let mine={},appliedKeys=[],appliedUrls=[];const read=()=>{try{const m=JSON.parse(localStorage.morningBoard||"{}");mine=m.mine||{};appliedKeys=m.applied_keys||[];appliedUrls=m.applied_urls||[]}catch{}};read();
 const dump=()=>JSON.stringify({mine,applied_keys:appliedKeys,applied_urls:appliedUrls}),store=()=>{try{localStorage.morningBoard=dump();return true}catch{return false}};
-function merge(){const byUrl={};for(const m of Object.values(mine))if(m.job&&m.job.url&&m.status=="applied")byUrl[m.job.url]=m.at;const ks=new Set(appliedKeys),us=new Set(appliedUrls),live=new Set();for(const j of D.jobs){live.add(j.key);j.id=j.key;const m=mine[j.key];
-  if(m){j.status=m.status;j.status_at=m.at}else if(ks.has(j.key)||us.has(j.url)||byUrl[j.url]||j.others.some(u=>us.has(u))){j.status="applied";j.status_at=byUrl[j.url]||byUrl[j.others.find(u=>byUrl[u])]||0}else j.status=""}
+function merge(){const done=new Set([...appliedKeys,...Object.entries(mine).filter(([,m])=>m.status=="applied").map(([k])=>k)].map(k=>k.split("|").slice(0,2).join("|")));const byUrl={};for(const m of Object.values(mine))if(m.job&&m.job.url&&m.status=="applied")byUrl[m.job.url]=m.at;const ks=new Set(appliedKeys),us=new Set(appliedUrls),live=new Set();for(const j of D.jobs){live.add(j.key);j.id=j.key;const m=mine[j.key];
+  if(m){j.status=m.status;j.status_at=m.at}else if(ks.has(j.key)||us.has(j.url)||byUrl[j.url]||j.others.some(u=>us.has(u))){j.status="applied";j.status_at=byUrl[j.url]||byUrl[j.others.find(u=>byUrl[u])]||0}else{j.status="";const b=j.key.split("|").slice(0,2).join("|");if(done.has(b)){if(j.reposted){j.bucket="filtered";j.reason="Repost of a job title you already applied to here"}else j.flags=[...(j.flags||[]),"You applied to this title here before"]}}}
  for(const[k,m]of Object.entries(mine))if(m.status&&!live.has(k)&&!(m.job&&m.job.url&&D.jobs.some(j=>j.url==m.job.url||j.others.includes(m.job.url))))D.jobs.push({...m.job,id:k,key:k,status:m.status,status_at:m.at})}
-async function load(){try{const r=await fetch("data.json?t="+Math.floor(Date.now()/6e4));if(!r.ok)throw 0;D=await r.json();D.built=D.now;D.now=Date.now()/1000;merge();draw()}catch{$("state").textContent="Could not load the job list. Refresh to try again."}}
+async function load(){try{const r=await fetch("data.json?t="+Math.floor(Date.now()/6e4));if(!r.ok)throw 0;D=await r.json();D.built=D.now;const pv="__PAGE__";if(D.page&&pv[0]!="_"&&D.page!=pv&&sessionStorage.pv!=D.page){sessionStorage.pv=D.page;location.replace(location.pathname+"?"+D.page);return}D.now=Date.now()/1000;merge();draw()}catch{$("state").textContent="Could not load the job list. Refresh to try again."}}
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;
- if(b.dataset.day){day=b.dataset.day;limit=100;draw()}else if(b.dataset.t){tab=b.dataset.t;day="";limit=100;draw()}else if(b.id=="more"){limit+=100;draw()}else if(b.id=="imp")$("file").click();
+ if(b.dataset.t){tab=b.dataset.t;limit=100;draw()}else if(b.id=="more"){limit+=100;draw()}else if(b.id=="imp")$("file").click();
  else if(b.id=="exp"){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([dump()],{type:"application/json"}));a.download="morning-board-backup.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
  else if(b.dataset.id)mark(b.dataset.id,b.dataset.s)});
 const say=t=>{$("toast").textContent=t;$("toast").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,8000)};
@@ -90,13 +89,13 @@ $("file").onchange=async e=>{try{const m=JSON.parse(await e.target.files[0].text
  for(const[k,v]of Object.entries(m.mine||{}))if(!mine[k]||v.at>mine[k].at)mine[k]=v;appliedKeys=[...new Set([...appliedKeys,...(m.applied_keys||[])])];appliedUrls=[...new Set([...appliedUrls,...(m.applied_urls||[])])];
  const ok=store();await load();say(ok?"Imported. Your past applications are under Applied.":"This browser would not save it.")}catch{say("That file is not a Morning Board backup.")}e.target.value=""};
 window.addEventListener("storage",()=>{read();load()});
-let timer;async function mark(id,to,quiet){const j=D.jobs.find(x=>x.id==id),was=j.status;const at=Date.now()/1000,{status,status_at,...job}=j;mine[id]={status:to,at,job:to?job:undefined};const ok=store();j.status=to;j.status_at=at;draw();clearTimeout(timer);
+let timer;async function mark(id,to,quiet){const j=D.jobs.find(x=>x.id==id),was=j.status;const at=Date.now()/1000,{status,status_at,...job}=j;mine[id]={status:to,at,job:to?job:undefined};const ok=store();j.status=to;j.status_at=at;draw();if(ok)load();clearTimeout(timer);
  if(!ok)$("toast").textContent="This browser would not save that. Turn off private browsing.";
  else if(!quiet){$("toast").innerHTML=`<span>${esc(j.title)}: ${to=="applied"?"moved to Applied":to=="hidden"?"skipped":to=="saved"?"saved":"moved back"}</span> <button id="undo">Undo</button>`;$("undo").onclick=e=>{e.stopPropagation();$("toast").hidden=true;mark(id,was,true)}}
  $("toast").hidden=!!quiet&&ok;timer=setTimeout(()=>$("toast").hidden=true,8000)}
 document.addEventListener("change",e=>{const i=e.target.dataset.tick;if(i)mark(i,e.target.checked?"applied":"")});
 document.addEventListener("toggle",e=>{const i=e.target.dataset?.d;if(i)e.target.open?open.add(i):open.delete(i)},true);
-$("q").oninput=()=>{limit=100;draw()};$("pick").onchange=e=>{if(/^20\d\d-\d\d-\d\d$/.test(e.target.value)){day=e.target.value;limit=100;draw()}};for(const k of["track","score"])$(k).onchange=()=>{try{localStorage["f_"+k]=$(k).value}catch{}limit=100;draw()};
+$("q").oninput=()=>{limit=100;draw()};$("pick").onchange=e=>{if(/^20\d\d-\d\d-\d\d$/.test(e.target.value))setDay(e.target.value)};$("days").onchange=e=>setDay(e.target.value);for(const k of["track","score"])$(k).onchange=()=>{try{localStorage["f_"+k]=$(k).value}catch{}limit=100;draw()};
 $("links").innerHTML=[["LinkedIn, software","https://www.linkedin.com/jobs/search/?keywords=software%20engineer%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["LinkedIn, AI","https://www.linkedin.com/jobs/search/?keywords=AI%20engineer%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["LinkedIn, data","https://www.linkedin.com/jobs/search/?keywords=data%20engineer%20OR%20data%20scientist%20OR%20data%20analyst%20new%20grad&location=United%20States&f_TPR=r86400&f_E=2&sortBy=DD"],["Indeed","https://www.indeed.com/jobs?q=software+engineer+new+grad&l=United+States&fromage=1&sort=date"],["Google Jobs","https://www.google.com/search?q=software+engineer+new+grad+2027+jobs&udm=8"],["Handshake","https://app.joinhandshake.com/"],["Jobright","https://jobright.ai/jobs/recommend"],["Glassdoor","https://www.glassdoor.com/Job/index.htm"],["ZipRecruiter","https://www.ziprecruiter.com/jobs-search?search=software+engineer+new+grad&location=United+States&days=1"],["Dice","https://www.dice.com/jobs?q=software+engineer+entry+level&location=United+States"],["Built In","https://builtin.com/jobs/dev-engineering/entry-level"],["Wellfound","https://wellfound.com/jobs"],["Hiring Cafe","https://hiring.cafe/"],["YC Work at a Startup","https://www.workatastartup.com/jobs"]].map(([n,u])=>`<a href="${u}" target="_blank" rel="noopener noreferrer">${n}</a>`).join("");
 load();setInterval(()=>{if(!document.hidden)load()},300000);document.addEventListener('visibilitychange',()=>{if(!document.hidden&&Date.now()/1000-D.now>300)load()});
 </script></body></html>

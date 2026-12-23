@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collects public listings and writes a static page.
   python update.py [--all]     writes site/index.html and site/data.json (--all ignores the timers)"""
-import argparse, shutil, concurrent.futures as cf, contextlib, gzip, html, json, os, re, sqlite3, ssl, sys, threading, time, traceback, urllib.error, urllib.request, urllib.robotparser
+import argparse, hashlib, shutil, concurrent.futures as cf, contextlib, gzip, html, json, os, re, sqlite3, ssl, sys, threading, time, traceback, urllib.error, urllib.request, urllib.robotparser
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -120,6 +120,7 @@ def J(source, company, title, url, locations, posted, exact=False, **kw):
 NAMES = {}    # (portal, board) -> company name, learned from the feeds
 BOARDS = {k: {} for k in ("greenhouse", "lever", "ashby", "workable", "workday", "oracle", "eightfold")}  # board -> last time a feed mentioned it
 
+HISTORY = []   # (company, title, link, date) for every listing the feeds remember, including closed ones
 def simplify_feed(name, path, jobs=True):
     def run():
         out = []
@@ -127,6 +128,7 @@ def simplify_feed(name, path, jobs=True):
             t = float(x.get("date_posted") or 0); r = ref_of(x.get("url", ""))
             if r:
                 NAMES[r[:2]] = x["company_name"]; BOARDS[r[0]][r[1]] = max(t, BOARDS[r[0]].get(r[1], 0))
+            if jobs and t > time.time() - 300 * DAY: HISTORY.append((x["company_name"], x["title"], x.get("url") or "", t))
             if jobs and x.get("active") and x.get("is_visible", True):
                 out.append(J(name, x["company_name"], x["title"], x["url"], x.get("locations") or [], t, True, sponsor_hint=x.get("sponsorship")))
         return out
@@ -300,7 +302,7 @@ def workday_board(b):
     for q in CFG["workday_searches"]:
         for x in fetch_json(f"{base}/wday/cxs/{t}/{s}/jobs", {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": q}).get("jobPostings", []):
             p, m = x.get("externalPath"), re.search(r"(\d+)(\+?) Days? Ago", x.get("postedOn") or "", re.I)
-            n = 0 if "Today" in (x.get("postedOn") or "") else 1 if "Yesterday" in (x.get("postedOn") or "") else (int(m[1]) if m and not m[2] else 99)
+            n = 0 if "Today" in (x.get("postedOn") or "") else 1 if "Yesterday" in (x.get("postedOn") or "") else (int(m[1]) if m and not m[2] else 31)
             if p: out[p] = J("Workday", NAMES.get(("workday", b)) or t, x.get("title", ""), f"{base}/{s}{p}", [x.get("locationsText") or ""], day(datetime.fromtimestamp(time.time() - n * DAY).strftime("%Y-%m-%d")), ref=("workday", b, p))
     return list(out.values())
 
@@ -330,6 +332,7 @@ class Store:
           source TEXT, sources TEXT, ref TEXT, descr TEXT, tried REAL DEFAULT 0, checked REAL DEFAULT 0, live INT, salary_text TEXT, hint TEXT, verdict TEXT, status TEXT DEFAULT '', status_at REAL);
         CREATE TABLE IF NOT EXISTS urls(ukey TEXT PRIMARY KEY, job INT, url TEXT);
         CREATE TABLE IF NOT EXISTS sources(name TEXT PRIMARY KEY, ok INT, at REAL, count INT, note TEXT);
+        CREATE TABLE IF NOT EXISTS history(k TEXT PRIMARY KEY, first REAL);
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);""")
     @contextlib.contextmanager
     def tx(self):
@@ -342,12 +345,28 @@ class Store:
         if v is None: r = self.q("SELECT v FROM meta WHERE k=?", k); return r[0][0] if r else None
         with self.tx() as c: c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (k, str(v)))
 DB = None
+PAGE = hashlib.sha1((HOME / "page.html").read_bytes()).hexdigest()[:10]
 DIRECT = ("eightfold:", "google:", "apple:", "amazon:")   # these reuse one title for many different jobs, so each job number is its own entry
 RANK = {"Microsoft Careers": 0, "Google Careers": 0, "Apple Jobs": 0, "Company site": 0,  # lower wins when the same job comes from two places
     "Greenhouse": 0, "Lever": 0, "Ashby": 0, "Workday": 0, "Workable": 0, "Amazon Jobs": 0, "Simplify": 1, "New-Grad-2027": 2, "SpeedyApply": 1, "Zapply": 1, "Indeed": 4, "LinkedIn": 5, "Jobright": 6}
 
+def hist_key(company, title, url):
+    """What counts as 'the same job' for spotting reposts: company and title, or the job number at firms that reuse titles."""
+    k = url_key(url); return k if k.startswith(DIRECT) else rules.norm_company(company) + "|" + rules.norm_title(title)
+def note(c, k, t): c.execute("INSERT INTO history VALUES(?,?) ON CONFLICT(k) DO UPDATE SET first=min(first,excluded.first)", (k, t))
+def note_feeds():
+    """Remember when each job was first listed, once a day."""
+    today = time.strftime("%Y-%m-%d")
+    if HISTORY and DB.meta("history_day") != today:
+        with DB.tx() as c:
+            for co, t, u, at in HISTORY:
+                if not rules.title_ok(t): note(c, hist_key(co, t, u), at)
+        DB.meta("history_day", today); rejudge_all(True)
+
 def judge(row):
     j = dict(company=row["company"], title=row["title"], locations=json.loads(row["locations"]), desc=row["descr"], salary_text=row["salary_text"], sponsor_hint=row["hint"])
+    h = DB.q("SELECT first FROM history WHERE k=?", hist_key(row["company"], row["title"], row["url"]))
+    if h and 14 * DAY < row["posted"] - h[0][0] < 300 * DAY: j["first_listed"] = h[0][0]
     v = rules.assess(j, CFG); v["rv"] = RULES_VERSION; return json.dumps(v)
 
 def short(l): return re.sub(r",? *(United States( of America)?|USA|US)$", "", l).lower()
@@ -357,8 +376,10 @@ def ingest(jobs):
     now, new, cut = time.time(), 0, time.time() - CFG["keep_days"] * DAY
     with DB.tx() as c:
         for j in jobs:
-            if not (j["url"] and j["company"] and j["title"] and j["posted"]) or j["posted"] < cut or rules.title_ok(j["title"]): continue
+            if not (j["url"] and j["company"] and j["title"] and j["posted"]) or rules.title_ok(j["title"]): continue
             j["posted"] = min(j["posted"], now)
+            if rules.us_check(j["locations"]) != "foreign": note(c, hist_key(j["company"], j["title"], j["url"]), j["posted"])
+            if j["posted"] < cut: continue
             uk, jk = url_key(j["url"]), rules.norm_company(j["company"]) + "|" + rules.norm_title(j["title"])
             hit = c.execute("SELECT job FROM urls WHERE ukey=?", (uk,)).fetchone()
             row = c.execute("SELECT * FROM jobs WHERE id=?", (hit[0],)).fetchone() if hit else c.execute("SELECT * FROM jobs WHERE jkey=? OR substr(jkey,1,?)=? ORDER BY jkey LIMIT 1", (jk, len(jk) + 1, jk + "|")).fetchone()
@@ -395,10 +416,10 @@ def ingest(jobs):
             c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(r), i))
     return new
 
-def rejudge_all():
+def rejudge_all(force=False):
     with DB.tx() as c:
         for r in c.execute("SELECT * FROM jobs").fetchall():
-            if json.loads(r["verdict"] or "{}").get("rv") != RULES_VERSION: c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(r), r["id"]))
+            if force or json.loads(r["verdict"] or "{}").get("rv") != RULES_VERSION: c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(r), r["id"]))
 def prune():
     with DB.tx() as c:
         c.execute("DELETE FROM jobs WHERE status='' AND posted<?", (time.time() - 60 * DAY,)); c.execute("DELETE FROM urls WHERE job NOT IN (SELECT id FROM jobs)")
@@ -473,6 +494,7 @@ def run_details():
         except Blocked as e: missed.append(str(e)); return      # not read, so try again next run
         except Exception as e: missed.append(f"{json.loads(r['ref'])[0]} {type(e).__name__} {getattr(e, 'code', '')}")
         with DB.tx() as c:
+            if up.get("posted"): note(c, hist_key(r["company"], r["title"], r["url"]), up["posted"])
             c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), r["id"]))
             c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(c.execute("SELECT * FROM jobs WHERE id=?", (r["id"],)).fetchone()), r["id"]))
     with cf.ThreadPoolExecutor(8) as ex: list(ex.map(one, rows))
@@ -558,7 +580,7 @@ def run_pages():
 
 def cycle(force=False):
     now = time.time(); due = lambda k, m: force or now - float(DB.meta(k) or 0) >= CFG[m] * 60
-    n = run_feeds(); run_pages(); run_details()
+    n = run_feeds(); note_feeds(); run_pages(); run_details()
     if due("boards3", "minutes_between_company_board_checks"):
         n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards3", now)
     if due("workday2", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday2", now)
@@ -571,9 +593,9 @@ def jobs_json():
     for r in DB.q("SELECT * FROM jobs WHERE posted>?", time.time() - CFG["keep_days"] * DAY):
         v = json.loads(r["verdict"] or "{}")
         out.append({**{k: r[k] for k in ("id", "company", "title", "url", "posted", "exact", "first_seen", "source", "live", "checked")}, "key": r["jkey"], "locations": json.loads(r["locations"]), "sources": json.loads(r["sources"]), "read": bool(r["descr"]), "others": [u for u in links.get(r["id"], []) if u != r["url"]][:8],
-                    **{k: v.get(k) for k in ("track", "bucket", "reason", "flags", "score", "parts", "have", "gaps", "sponsor", "quote", "salary")}})
+                    **{k: v.get(k) for k in ("track", "bucket", "reason", "flags", "score", "parts", "have", "gaps", "sponsor", "quote", "salary", "reposted")}})
     out.sort(key=lambda j: (-j["posted"], -j["first_seen"]))
-    return {"jobs": out, "sources": [dict(r) for r in DB.q("SELECT * FROM sources ORDER BY name")], "now": time.time()}
+    return {"jobs": out, "sources": [dict(r) for r in DB.q("SELECT * FROM sources ORDER BY name")], "now": time.time(), "page": PAGE}
 
 def main():
     global DB
@@ -600,7 +622,7 @@ def main():
             else: seen[k] = r["id"]; c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", (k, r["id"], r["url"]))
     rejudge_all(); cycle(force=a.all)
     site = HOME / "site"; site.mkdir(exist_ok=True); d = jobs_json()
-    (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); shutil.copy(HOME / "page.html", site / "index.html")
+    (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); (site / "index.html").write_text((HOME / "page.html").read_text().replace("__PAGE__", PAGE))
     DB.db.execute("PRAGMA wal_checkpoint(TRUNCATE)"); DB.db.close()
     for r in d["sources"]: print("OK  " if r["ok"] else "FAIL", r["name"], r["count"], r["note"])
     print(len(d["jobs"]), "jobs written")

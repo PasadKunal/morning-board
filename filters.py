@@ -1,5 +1,5 @@
 """Screening and scoring. No network code here."""
-import html, re
+import datetime, html, re
 
 TARGET = re.compile(r"""\b(software\s+(development\s+)?(engineer|developer)|software\s+engineering|sde|swe|mts|
  member\s+of\s+technical\s+staff|(back[\s-]?end|full[\s-]?stack|platform|web|application|applications|api|cloud|infrastructure|java|python)\s+(software\s+)?(engineer|developer)|product\s+(software\s+)?engineer|
@@ -26,6 +26,14 @@ nutanix cohesity purestorage arista juniper hpe dell accenture deloitte cognizan
 zillow redfin opentable etsy shopify spotify discord duolingo grammarly quora hudson janestreet twosigma optiver akuna imc drw jump cvs optum unitedhealth cigna moderna""".split())
 
 DEFENSE = ("boozallen", "leidos", "peraton", "lockheed", "northrop", "raytheon", "rtx", "generaldynamics", "gdit", "l3harris", "caci", "saic", "bae", "mitre", "anduril", "spacex", "boeing", "mantech", "parsons", "johnshopkinsapplied", "jhuapl", "smx", "auriaspace", "trex", "spatialfront", "draper", "sandia", "amentum", "kbr", "serco", "shieldai")
+
+# Large, well-known employers: their reposts are kept (and labeled). Everyone else's go to Filtered out.
+BIG = H1B | set("""tesla att verizon tmobile comcast disney nike boeing ge geaerospace honeywell siemens bosch ford gm generalmotors toyota pepsico johnsonjohnson pfizer merck abbvie amgen
+ wellsfargo bankofamerica morganstanley usbank pnc capitalone americanexpress discover charlesschwab schwab bny bnymellon statestreet travelers progressive allstate geico libertymutual statefarm metlife prudential
+ kpmg pwc ey mckinsey bcg bain costco homedepot lowes bestbuy kroger fedex ups delta unitedairlines marriott hilton humana elevance kaiserpermanente hp hewlettpackardenterprise samsung sony lg asml appliedmaterials
+ lamresearch kla microntechnology texasinstruments ti analogdevices arm netapp westerndigital seagate motorola ericsson nokia sap autodesk crowdstrike paloalto paloaltonetworks fortinet zscaler github gitlab
+ thomsonreuters nasdaq moodys spglobal msci factset morningstar chanel loreal unilever nestle procter proctergamble cocacola caterpillar johndeere deere paramount warnerbros nbcuniversal spacex xai""".split())
+def is_big(nc): return any(nc == k or (len(k) > 4 and nc.startswith(k)) for k in BIG)
 
 PROFILE = {  # canonical skill -> pattern
  "Python": r"\bpython\b", "Java": r"\bjava\b", "SQL": r"\bsql\b", "TypeScript": r"\btypescript\b", "JavaScript": r"\bjavascript\b", "C++": r"\bc\+\+", "Scala": r"\bscala\b", "R": r"\bR\b(?=[,/ ]+(python|sql|and|or|sas|studio)|\))",
@@ -158,7 +166,7 @@ def citizen_line(d):
 def assess(job, cfg):
     """job: title, company, locations, desc (text or ''), salary_text, sponsor_hint. Returns a dict for the page."""
     title, d = job["title"], job.get("desc") or ""
-    out = dict(track=track(title), bucket="match", reason=None, flags=[], score=None, parts={}, have=[], gaps=[], sponsor="Not stated", quote=None, salary=None)
+    out = dict(track=track(title), bucket="match", reason=None, flags=[], score=None, parts={}, have=[], gaps=[], sponsor="Not stated", quote=None, salary=None, reposted=False)
     def drop(why, quote=None):
         out.update(bucket="filtered", reason=why, quote=quote); return out
     why = title_ok(title)
@@ -170,7 +178,16 @@ def assess(job, cfg):
     if where == "foreign": return drop("Outside the US")
     if where == "unclear": out["flags"].append("Check location")
     hint = job.get("sponsor_hint") or ""
-    if hint.startswith("Reposted"): out["flags"].append(hint)
+    rep = hint if hint.startswith("Reposted") else None
+    m = re.search(r"Reposted: first listed .*$", d)
+    if m: rep = rep or m.group(0)
+    if not rep and job.get("first_listed"):
+        t = datetime.datetime.fromtimestamp(job["first_listed"]); rep = f"Reposted: first listed {t:%b} {t.day}, {t.year}"
+    if not rep and re.search(r"\bre-?post(ed|ing)?\b", title, re.I): rep = "Reposted (says so in the title)"
+    if rep:
+        out["reposted"] = True
+        if not is_big(nc): return drop(rep)
+        out["flags"].append(rep)
     if "Citizenship" in hint: return drop("US citizenship required (per Simplify)")
     sal = salary(d, job.get("salary_text"))
     if sal:
@@ -223,8 +240,6 @@ def assess(job, cfg):
          "Responsibilities": min(15, 5 * sum(bool(t.search(d)) for t in TOPICS)),
          "Sponsorship": sp, "Start date": 10 if late else 5,
          "Salary and company": (8 if sal else 5) + (2 if known else 0)}
-    m = re.search(r"Reposted: first listed .*$", d)
-    if m and m.group(0) not in out["flags"]: out["flags"].append(m.group(0))
     if not late: out["flags"].append("Start date not stated, verify")
     out.update(score=sum(p.values()), parts=p, have=have, gaps=gaps)
     m = re.search(r"(apply by|application deadline|applications? close[sd]?( on)?|deadline to apply)[^.\n]{0,60}", d, re.I)
