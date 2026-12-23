@@ -25,7 +25,7 @@ def log(*a): print(datetime.now().strftime("%m-%d %H:%M:%S"), *a, flush=True)
 class Gone(Exception): pass
 class Blocked(Exception): pass
 _gate, _gl = {}, threading.Lock()
-PACE = {"boards-api.greenhouse.io": 0.4, "apply.careers.microsoft.com": 3, "www.google.com": 2, "jobs.apple.com": 1}   # seconds between requests, for hosts that limit how fast they are read
+PACE = {"boards-api.greenhouse.io": 0.4, "apply.careers.microsoft.com": 5, "www.google.com": 2, "jobs.apple.com": 1}   # seconds between requests, for hosts that limit how fast they are read
 
 def fetch(url, body=None, timeout=30, tries=2, final=False):
     """Polite GET/POST: at most 4 at a time per host, and a host that says 'slow down' is left alone for an hour."""
@@ -49,6 +49,8 @@ def fetch(url, body=None, timeout=30, tries=2, final=False):
             return (b, end) if final else b
         except urllib.error.HTTPError as e:
             if e.code in (404, 410): raise Gone(url)
+            wait = e.headers.get("Retry-After", "") if e.headers else ""
+            if e.code == 429 and n < tries - 1 and (wait.isdigit() and int(wait) <= 90 or host == "apply.careers.microsoft.com"): time.sleep(int(wait) + 1 if wait.isdigit() else 45); continue
             if e.code == 429: g["until"] = time.time() + 3600; raise Blocked(host + " asked us to slow down")
             if e.code < 500 or n == tries - 1: raise
         except (urllib.error.URLError, TimeoutError, ConnectionError):
@@ -174,10 +176,12 @@ def amazon():
             out.append(J("Amazon Jobs", "Amazon", x["title"], "https://www.amazon.jobs" + x["job_path"], [x.get("normalized_location") or x.get("location")], day(re.sub(r"\s+", " ", x["posted_date"]), "%B %d, %Y"),
                          desc=rules.to_text("\n".join(x.get(k) or "" for k in ("description", "basic_qualifications", "preferred_qualifications")))))
     return out
-def eightfold_board(host, pages=12):
+def eightfold_board(host, pages=6):
     """Newest US postings on an Eightfold career site."""
     dom, name = EIGHTFOLD[host]; out = {}; cut = time.time() - CFG["keep_days"] * DAY
-    for q in CFG["company_searches"]:
+    qs = CFG["company_searches"]
+    if name == "Microsoft": k = int(DB.meta("ms_turn") or 0); DB.meta("ms_turn", k + 1); qs = [qs[0], qs[1 + k % (len(qs) - 1)]]   # two searches a run, taking turns
+    for q in qs:
         for page in range(pages):
             a = {"domain": dom, "query": q, "location": "United States", "start": page * 10, "sort_by": "timestamp"}
             try: got = fetch_json(f"https://{host}/api/pcsx/search?" + urlencode(a))["data"]["positions"]
@@ -370,8 +374,8 @@ def ingest(jobs):
                 if more and rules.us_check(more) != "foreign": up["locations"] = json.dumps((locs + more)[:12])
                 srcs = json.loads(row["sources"])
                 if j["source"] not in srcs: up["sources"] = json.dumps(srcs + [j["source"]])
-                closed_before = row["live"] == 0 and not hit
-                if closed_before or RANK.get(j["source"], 3) < RANK.get(row["source"], 3):   # the employer's own posting wins
+                closed_before = row["live"] == 0 and not hit and ref is not None and RANK.get(j["source"], 3) == 0
+                if closed_before or (row["live"] != 0 and RANK.get(j["source"], 3) < RANK.get(row["source"], 3)):   # the employer's own posting wins
                     up.update(url=j["url"], source=j["source"], ref=json.dumps(ref) if ref else None, posted=j["posted"], exact=int(j["exact"]), live=None, tried=0)
                     if j.get("desc"): up["descr"] = j["desc"]
                 elif j["exact"] and not row["exact"] and abs(j["posted"] - row["posted"]) < 2 * DAY: up.update(posted=j["posted"], exact=1)
@@ -447,7 +451,7 @@ def run_details():
     """Open each promising posting: read the description, confirm it is still up. Re-check daily."""
     now = time.time()
     rows = [r for r in DB.q("SELECT * FROM jobs WHERE ref IS NOT NULL AND (live IS NULL OR live=1) AND posted>? AND status!='hidden' ORDER BY posted DESC", now - CFG["keep_days"] * DAY)
-            if (not r["descr"] and r["tried"] < now - 600) or (r["descr"] and max(r["tried"], r["checked"], r["first_seen"]) < now - DAY)]
+            if ((not r["descr"] or r["live"] is None) and r["tried"] < now - 600) or (r["descr"] and max(r["tried"], r["checked"], r["first_seen"]) < now - DAY)]
     rows = [r for r in rows if r["descr"] is None or json.loads(r["verdict"])["bucket"] != "filtered"]
     if rows: STATE["phase"] = f"Reading {len(rows):,} job descriptions"
     def one(r):
@@ -467,6 +471,7 @@ def run_details():
 
 # Postings on other sites: read the page itself, if the site's robots.txt allows it.
 NO_READ = ("jobright.ai", "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com")   # ask visitors to prove they are human, or forbid scripts
+SHORT = ("go.vansh.nyc",)
 _robots, _rl = {}, threading.Lock()
 def allowed(url):
     u = urlsplit(url); base = f"{u.scheme}://{u.netloc}"
@@ -531,7 +536,7 @@ def run_pages():
                 if ref: up["ref"] = json.dumps(ref); up["tried"] = 0; how = "moved to a company board"
                 else: d, end = read_page(end)
             if d: up.update(descr=d, live=1, checked=time.time()); how = "read"
-            if end != r["url"]: up["url"] = end
+            if end != r["url"] and (ref_of(end) or urlsplit(r["url"]).netloc in SHORT): up["url"] = end
         except Gone: up.update(live=0, checked=time.time()); how = "closed"
         except Blocked: return
         except Exception as e: how = f"failed ({type(e).__name__} {getattr(e, 'code', '')})"
@@ -568,6 +573,16 @@ def main():
     if not DB.meta("split_direct"):   # undo earlier merging of different jobs that share a title
         with DB.tx() as c: c.execute("DELETE FROM urls WHERE (ukey LIKE 'amazon:%' OR ukey LIKE 'eightfold:%' OR ukey LIKE '%microsoft.com%') AND url NOT IN (SELECT url FROM jobs)")
         DB.meta("split_direct", 1)
+    if not DB.meta("fixed_amazon"):   # put back public Amazon links that had been swapped for an employee-only address
+        with DB.tx() as c:
+            seen = {url_key(r["url"]) for r in c.execute("SELECT url FROM jobs WHERE url LIKE '%amazon.jobs/%' AND url NOT LIKE '%atoz.amazon%'")}
+            for r in c.execute("SELECT id,url FROM jobs WHERE url LIKE '%atoz.amazon%'").fetchall():
+                n = re.search(r"/job/(\d+)", r["url"])
+                if not n or "amazon:" + n[1] in seen: c.execute("DELETE FROM jobs WHERE id=?", (r["id"],)); continue
+                seen.add("amazon:" + n[1]); c.execute("UPDATE jobs SET url=? WHERE id=?", (f"https://www.amazon.jobs/en/jobs/{n[1]}", r["id"])); c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", ("amazon:" + n[1], r["id"], f"https://www.amazon.jobs/en/jobs/{n[1]}"))
+            c.execute("DELETE FROM urls WHERE job NOT IN (SELECT id FROM jobs)")
+            c.execute("UPDATE jobs SET live=0 WHERE live IS NULL AND checked>0 AND ref IS NOT NULL")   # re-listed by a list after closing
+        DB.meta("fixed_amazon", 1)
     rejudge_all(); cycle(force=a.all)
     site = HOME / "site"; site.mkdir(exist_ok=True); d = jobs_json()
     (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); shutil.copy(HOME / "page.html", site / "index.html")
