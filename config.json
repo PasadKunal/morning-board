@@ -27,5 +27,11 @@
     "data",
     "machine learning",
     "AI engineer"
-  ]
+  ],
+  "extra_boards_per_run": {
+    "greenhouse": 700,
+    "ashby": 350,
+    "lever": 250,
+    "workable": 150
+  }
 }

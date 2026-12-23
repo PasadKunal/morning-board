@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Collects public listings and writes a static page.
   python update.py [--all]     writes site/index.html and site/data.json (--all ignores the timers)"""
-import argparse, hashlib, shutil, concurrent.futures as cf, contextlib, gzip, html, json, os, re, sqlite3, ssl, sys, threading, time, traceback, urllib.error, urllib.request, urllib.robotparser
+import argparse, csv, hashlib, io, shutil, concurrent.futures as cf, contextlib, gzip, html, json, os, re, sqlite3, ssl, sys, threading, time, traceback, urllib.error, urllib.request, urllib.robotparser
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -25,7 +25,7 @@ def log(*a): print(datetime.now().strftime("%m-%d %H:%M:%S"), *a, flush=True)
 class Gone(Exception): pass
 class Blocked(Exception): pass
 _gate, _gl = {}, threading.Lock()
-PACE = {"boards-api.greenhouse.io": 0.4, "apply.careers.microsoft.com": 5, "www.google.com": 2, "jobs.apple.com": 1}   # seconds between requests, for hosts that limit how fast they are read
+PACE = {"boards-api.greenhouse.io": 0.3, "apply.careers.microsoft.com": 5, "www.google.com": 2, "jobs.apple.com": 1}   # seconds between requests, for hosts that limit how fast they are read
 
 def fetch(url, body=None, timeout=30, tries=2, final=False):
     """Polite GET/POST: at most 4 at a time per host, and a host that says 'slow down' is left alone for an hour."""
@@ -333,6 +333,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS urls(ukey TEXT PRIMARY KEY, job INT, url TEXT);
         CREATE TABLE IF NOT EXISTS sources(name TEXT PRIMARY KEY, ok INT, at REAL, count INT, note TEXT);
         CREATE TABLE IF NOT EXISTS history(k TEXT PRIMARY KEY, first REAL);
+        CREATE TABLE IF NOT EXISTS more(portal TEXT, name TEXT, checked REAL DEFAULT 0, hits INT DEFAULT 0, dead INT DEFAULT 0, PRIMARY KEY(portal,name));
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);""")
     @contextlib.contextmanager
     def tx(self):
@@ -441,9 +442,52 @@ def pick_boards(portal):
     b = dict(BOARDS[portal])
     if portal == "eightfold": return [h for h in EIGHTFOLD if "microsoft" not in h]   # Microsoft is checked every run
     for x in CFG["extra_boards"].get(portal, []): b[x] = time.time()
-    names = sorted(b, key=b.get, reverse=True)[:CFG["max_company_boards_per_portal"]]
+    have = {n.lower() for n in b}
+    for r in DB.q("SELECT name FROM more WHERE portal=? AND hits>0", portal):
+        if r[0].lower() not in have: b[r[0]] = 1
+    names = sorted(b, key=b.get, reverse=True)[:CFG["max_company_boards_per_portal"] + 3000]
     skipped = set(json.loads(DB.meta("skipped:" + portal) or "[]"))   # not reached last time, so they go first
     return sorted(names, key=lambda n: n not in skipped)
+
+def load_more():
+    """Two public lists, together about 20,000 company boards. The first has only boards known to be live, so it goes first."""
+    rows = [r for r in csv.DictReader(io.StringIO(fetch(RAW + "storesignalhq/ats-job-boards/main/boards.csv").decode())) if r["ats"] in CFG["extra_boards_per_run"]]
+    for r in rows:
+        if r["company_name"]: NAMES.setdefault((r["ats"], r["slug"]), r["company_name"])
+    today = time.strftime("%Y-%m-%d")
+    if DB.meta("more_day") == today: return
+    with DB.tx() as c: c.executemany("INSERT OR IGNORE INTO more(portal,name) VALUES(?,?)", [(r["ats"], r["slug"]) for r in rows])
+    for p in ("greenhouse", "ashby", "lever"):
+        names = [n for n in fetch_json(f"{RAW}Feashliaa/job-board-aggregator/main/data/{p}_companies.json") if isinstance(n, str) and re.fullmatch(r"[\w.%-]+", n)]
+        with DB.tx() as c: c.executemany("INSERT OR IGNORE INTO more(portal,name,checked) VALUES(?,?,1)", [(p, n) for n in names])
+    DB.meta("more_day", today)
+def run_more():
+    """Work through the big list a slice at a time. Boards with a fitting recent job join the hourly check."""
+    try: load_more()
+    except Exception as e: DB.health("More company boards", False, 0, str(e)); return 0
+    new = 0; t0 = time.time()
+    for portal, size in CFG["extra_boards_per_run"].items():
+        if DB.q("SELECT count(*) FROM more WHERE portal=? AND checked=0", portal)[0][0]: size *= 3      # catch up on the first pass
+        known = {n.lower() for n in BOARDS[portal]}
+        rows = DB.q("SELECT name FROM more WHERE portal=? AND hits=0 AND (dead=0 OR checked<?) ORDER BY checked LIMIT ?", portal, time.time() - 30 * DAY, size + len(known))
+        names = [r[0] for r in rows if r[0].lower() not in known][:size]
+        def one(n):
+            try: return n, board(portal, n)
+            except Gone: return n, "dead"
+            except Blocked: return n, "blocked"
+            except Exception: return n, "error"
+        with cf.ThreadPoolExecutor(6) as ex:
+            for n, jobs in ex.map(one, names):
+                if jobs == "blocked": continue
+                hits = 0
+                if isinstance(jobs, list):
+                    hits = sum(1 for j in jobs if j["posted"] and j["posted"] > time.time() - 60 * DAY and not rules.title_ok(j["title"]) and rules.us_check(j["locations"]) == "us")
+                    try: new += ingest(jobs)
+                    except Exception: log("ingest", portal, n, traceback.format_exc())
+                with DB.tx() as c: c.execute("UPDATE more SET checked=?, hits=?, dead=? WHERE portal=? AND name=?", (time.time(), hits, int(jobs == "dead"), portal, n))
+    a = DB.q("SELECT count(*), sum(checked>1), sum(hits>0), sum(checked>?) FROM more", time.time() - DAY)[0]
+    DB.health("More company boards", True, a[2] or 0, f"{a[1] or 0:,} of {a[0]:,} boards looked at so far, {a[3] or 0:,} in the last day; {a[2] or 0:,} with fitting jobs now checked hourly")
+    log(f"more boards: {time.time() - t0:.0f}s, {new} new"); return new
 
 PORTAL_NAMES = {"oracle": "Oracle-hosted", "eightfold": "Eightfold-hosted"}
 def run_boards(portals):
@@ -584,6 +628,7 @@ def cycle(force=False):
     if due("boards3", "minutes_between_company_board_checks"):
         n += run_boards(["greenhouse", "ashby", "lever", "workable", "oracle", "eightfold"]); run_details(); DB.meta("boards3", now)
     if due("workday2", "minutes_between_workday_checks"): n += run_boards(["workday"]); run_details(); DB.meta("workday2", now)
+    n += run_more(); run_details()
     prune(); STATE.update(phase="", last=time.time()); log(f"pass finished, {n} new"); return n
 
 # ---------- page ----------

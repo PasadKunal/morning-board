@@ -97,15 +97,20 @@ def title_ok(title):
 NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "ten": 10}
 YEARS = re.compile(r"\b(\d{1,2}|one|two|three|four|five|six|seven|eight|ten)\s*(?:\(\d+\)\s*)?(\+|-|to|or more)?\s*(\d{1,2})?\s*\+?\s*(?:years?|yrs?)\b", re.I)
 
+PREF = r"prefer|nice[- ]to[- ]have|bonus|\ba plus\b|ideally|desired|good to have|stand out|extra credit"
 def min_years(text):
-    vals = []
+    """The least experience asked for. Anything under a 'Preferred' heading, or marked preferred itself, does not count."""
+    vals, pref = [], False
     for line in re.split(r"\n|(?<=[a-z)])\. ", text):
-        low = line.lower()
-        if "experience" not in low and "year" not in low: continue
-        if re.search(r"prefer|nice to have|bonus|a plus|ideally|years old|years of age|for (over|more than)|founded|vest|401|pto|vacation|in business", low): continue
+        low = line.lower().strip(" *:-\t\u2022")
+        if low and len(low) < 70 and not re.search(r"\d", low):      # a heading
+            if re.search(PREF, low): pref = True
+            elif re.search(r"requir|minimum|basic|must have|qualif|responsib|what you|who you|you have|about|skills|education|experience|benefit|compensation", low): pref = False
+        if pref or ("experience" not in low and "year" not in low): continue
+        if re.search(PREF, re.sub(r"\(.*?\)", " ", low)) or re.search(r"years old|years of age|for (over|more than)|founded|vest|401|pto|vacation|in business", low): continue
         for m in YEARS.finditer(line):
             tail = line[m.end():m.end() + 70].lower()
-            if not re.search(r"experience|exp\b|professional|industry|work|develop|build|program|hands", tail + low[max(0, m.start() - 40):m.start()]): continue
+            if not re.search(r"experience|exp\b|professional|industry|work|develop|build|program|hands|proficien|understanding|knowledge|coding|engineer", tail + low[max(0, m.start() - 40):m.start()]): continue
             v = m.group(1).lower(); vals.append(NUM.get(v) if v in NUM else int(v))
     vals = [v for v in vals if v is not None and v < 16]
     return min(vals) if vals else None
@@ -147,7 +152,7 @@ def track(title):
     return "Software Engineer"
 
 def norm_company(c):
-    c = re.sub(r"[^a-z0-9 ]", " ", html.unescape(c or "").lower().replace(".com", "").replace("&", " and ").replace("'", ""))
+    c = re.sub(r"[^a-z0-9 ]", " ", re.sub(r"\(.*?\)", " ", html.unescape(c or "")).lower().replace(".com", "").replace("&", " and ").replace("'", ""))
     c = re.sub(r"\b(inc|llc|ltd|corp|corporation|co|company|technologies|technology|labs?|usa|us|services|group|holdings|the|na|plc|lp|llp|careers|and)\b", " ", c)
     return "".join(c.split())
 
@@ -186,7 +191,6 @@ def assess(job, cfg):
     if not rep and re.search(r"\bre-?post(ed|ing)?\b", title, re.I): rep = "Reposted (says so in the title)"
     if rep:
         out["reposted"] = True
-        if not is_big(nc): return drop(rep)
         out["flags"].append(rep)
     if "Citizenship" in hint: return drop("US citizenship required (per Simplify)")
     sal = salary(d, job.get("salary_text"))
@@ -202,7 +206,7 @@ def assess(job, cfg):
         elif "Offers Sponsorship" in hint: out["sponsor"] = "Yes (per feed)"
         elif known: out["sponsor"] = "Not checked, known H-1B sponsor"
         out["flags"].append("Could not read the posting: check citizenship, sponsorship and start date")
-        return out
+        return drop(rep) if rep and not is_big(nc) else out
 
     d = re.sub(r"(?i)[^.\n]*sponsor[^.\n]*export licen[sc]e[^.\n]*", " Mentions export control. ", d)
     q = _find(CITIZEN, d) or citizen_line(d)
@@ -244,4 +248,5 @@ def assess(job, cfg):
     out.update(score=sum(p.values()), parts=p, have=have, gaps=gaps)
     m = re.search(r"(apply by|application deadline|applications? close[sd]?( on)?|deadline to apply)[^.\n]{0,60}", d, re.I)
     if m: out["flags"].append(m.group(0).strip()[:90])
+    if rep and (out["score"] < (65 if is_big(nc) else 80) or out["bucket"] == "risk"): return drop(rep)      # reposts must earn their place
     return out
