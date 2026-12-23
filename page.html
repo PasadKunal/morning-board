@@ -40,34 +40,33 @@ const T={new:["New jobs",j=>!j.status&&j.bucket=="match"&&j.live!==0&&j.read],un
 const ago=t=>{const m=Math.max(0,(D.now-t)/60);return m<1?"just now":m<60?Math.round(m)+" min ago":m<1440?Math.round(m/60)+" h ago":Math.round(m/1440)+" d ago"};
 const dayOf=t=>{const d=new Date(t*1000),n=new Date(D.now*1000),k=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate()),g=Math.round((k(n)-k(d))/864e5);const s=d.toLocaleDateString("en-US",{weekday:"long",month:"short",day:"numeric"});return g==0?"Today, "+s:g==1?"Yesterday, "+s:s};
 const past=()=>tab=="applied"||tab=="skipped";
-let day="7";   // "7", "1" (last 24 hours) or one date
+let day="";   // one date, "all", or "" for the newest date that has jobs
 const key=t=>{const d=new Date(t*1000);return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
-const inDay=(j,d)=>d.length>2?key(j.posted)==d:j.posted>D.now-d*86400;
+const stamp=j=>past()?j.status_at||0:j.posted,inDay=(j,d)=>d=="all"||key(stamp(j))==d;
 const short=k=>{const[y,m,d]=k.split("-").map(Number),t=new Date(y,m-1,d),n=new Date(D.now*1000),g=Math.round((new Date(n.getFullYear(),n.getMonth(),n.getDate())-t)/864e5);return g==0?"Today":g==1?"Yesterday":t.toLocaleDateString("en-US",{weekday:"short",month:"short",day:"numeric"})};
-function dates(base){const n={};base.forEach(j=>{const k=key(j.posted);n[k]=(n[k]||0)+1});for(const t of[D.now])n[key(t)]??=0;if(day.length>2)n[day]??=0;
- const b=(v,l,c)=>`<button data-day="${v}" aria-pressed="${v==day}">${l} <b>${c}</b></button>`;
- const x=$("dates").scrollLeft;$("dates").innerHTML=b("7","Last 7 days",base.filter(j=>inDay(j,"7")).length)+b("1","Last 24 hours",base.filter(j=>inDay(j,"1")).length)+Object.keys(n).sort().reverse().map(k=>b(k,short(k),n[k])).join("");$("dates").scrollLeft=x}
+function dates(base){const n={};base.forEach(j=>{const k=key(stamp(j));n[k]=(n[k]||0)+1});const days=Object.keys(n).sort().reverse(),now=key(D.now);n[now]??=0;const d=day||days[0]||now;if(d!="all")n[d]??=0;
+ const b=(v,l,c)=>`<button data-day="${v}" aria-pressed="${v==d}">${l} <b>${c}</b></button>`;
+ const x=$("dates").scrollLeft;$("dates").innerHTML=Object.keys(n).sort().reverse().map(k=>b(k,short(k),n[k])).join("")+b("all","All dates",base.length);$("dates").scrollLeft=x;return d}
 const when=j=>j.exact?new Date(j.posted*1000).toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"})+" ("+ago(j.posted)+")":"date only, no time given";
-function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc=+$("score").value,dated=!["saved","applied","skipped"].includes(tab);
+function pick(){const q=$("q").value.toLowerCase().trim(),tr=$("track").value,sc=+$("score").value;
  const base=D.jobs.filter(j=>T[tab][1](j)&&(!tr||j.track==tr)&&(!sc||(j.score??-1)>=sc)&&(!q||[j.title,j.company,j.locations.join(" "),(j.have||[]).join(" ")].join(" ").toLowerCase().includes(q)));
- if(past())$("dates").hidden=true;if(past())return[base.sort((a,b)=>(b.status_at||0)-(a.status_at||0)),""];$("dates").hidden=!dated;if(!dated)return[base,""];dates(base);const a=base.filter(j=>inDay(j,day));
- if(day=="7"&&a.length<15&&tab=="new"){const b=base.filter(j=>j.posted>D.now-14*86400);if(b.length>a.length)return[b,"Fewer than 15 matches in 7 days, so this also shows jobs posted 8-14 days ago."]}return[a,""]}
+ base.sort((a,b)=>stamp(b)-stamp(a));const d=dates(base);return[base.filter(j=>inDay(j,d)),""]}
 function card(j){const s=j.score,tags=[];
  if(j.salary)tags.push(["$"+Math.round(j.salary[0]/1000)+"K-$"+Math.round(j.salary[1]/1000)+"K"]);
- tags.push(["Resume: "+j.track]);tags.push(["Sponsorship: "+(j.sponsor||"Not stated"),j.sponsor=="No"]);
- if(j.status=="applied")tags.push(["Applied"]);if(j.status=="hidden")tags.push(["Skipped"]);if(j.live===0)tags.push(["Posting closed",1]);if(D.now-j.posted>7*86400)tags.push(["8-14 days old",1]);(j.flags||[]).forEach(f=>tags.push([f,1]));
+ tags.push(["Resume: "+j.track]);if(j.source!="Tracker")tags.push(["Sponsorship: "+(j.sponsor||"Not stated"),j.sponsor=="No"]);
+ if(j.status=="applied")tags.push(["Applied"]);if(j.status=="hidden")tags.push(["Skipped"]);if(j.live===0)tags.push(["Posting closed",1]);if(j.posted&&D.now-j.posted>7*86400)tags.push(["8-14 days old",1]);(j.flags||[]).forEach(f=>tags.push([f,1]));
  const p=Object.entries(j.parts||{}).map(([k,v])=>k+" "+v).join(", ");
- return`<article class="job"><div class="score ${s>=80?"hi":""}">${s??"–"}<small>${s==null?"not scored":"of 100"}</small></div><div>
- <a class="t" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a><div>${esc(j.company)} · ${esc(j.locations.slice(0,3).join("; ")||"Location not stated")}${j.locations.length>3?" +"+(j.locations.length-3)+" more":""}</div>
- <div class="mute">${j.exact?"Posted ":""}${when(j)} · ${esc(j.sources.join(", "))}${prev&&j.first_seen>prev?' · <span class="new">New since last visit</span>':""}</div>
+ return`<article class="job"><div class="score ${s>=80?"hi":""}">${s??"–"}<small>${j.source=="Tracker"?"from tracker":s==null?"not scored":"of 100"}</small></div><div>
+ ${j.url?`<a class="t" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${esc(j.title)}</a>`:`<span class="t">${esc(j.title)}</span>`}<div>${esc(j.company)} · ${esc(j.locations.slice(0,3).join("; ")||"Location not stated")}${j.locations.length>3?" +"+(j.locations.length-3)+" more":""}</div>
+ <div class="mute">${j.posted?(j.exact?"Posted ":"")+when(j):"Date posted not known"} · ${esc(j.sources.join(", "))}${prev&&j.first_seen>prev?' · <span class="new">New since last visit</span>':""}</div>
  ${j.reason?`<div class="bad">${esc(j.reason)}</div>`:""}${j.quote?`<div class="mute">"${esc(j.quote)}"</div>`:""}
  <div class="tags">${tags.map(([t,w])=>`<span class="tag ${w?"w":""}">${esc(t)}</span>`).join("")}</div></div>
- <div class="act"><a class="apply" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${j.status=="applied"||j.status=="hidden"?"Open":"Apply"}</a><label class="tick"><input type="checkbox" data-tick="${esc(j.id)}" ${j.status=="applied"?"checked":""}> I applied</label>${j.status?`<button data-s="" data-id="${esc(j.id)}">Move back</button>`:`<div><button data-s="saved" data-id="${esc(j.id)}">Save</button><button data-s="hidden" data-id="${esc(j.id)}">Skip</button></div>`}</div>
+ <div class="act">${j.url?"":"<!--"}<a class="apply" href="${href(j.url)}" target="_blank" rel="noopener noreferrer">${j.status=="applied"||j.status=="hidden"?"Open":"Apply"}</a>${j.url?"":"-->"}<label class="tick"><input type="checkbox" data-tick="${esc(j.id)}" ${j.status=="applied"?"checked":""}> I applied</label>${j.status?`<button data-s="" data-id="${esc(j.id)}">Move back</button>`:`<div><button data-s="saved" data-id="${esc(j.id)}">Save</button><button data-s="hidden" data-id="${esc(j.id)}">Skip</button></div>`}</div>
  ${p||j.others.length?`<details data-d="${esc(j.id)}" ${open.has(j.id)?"open":""}><summary>Details</summary>${p?`Score: ${esc(p)}<br>Matching skills: ${esc(j.have.join(", ")||"none found")}<br>Gaps: ${esc(j.gaps.join(", ")||"none found")}<br>`:""}${j.checked&&j.live!=null?"Confirmed "+(j.live?"open ":"closed ")+ago(j.checked)+"<br>":""}${j.others.length?"Other links with this title: "+j.others.map(u=>`<a href="${href(u)}" target="_blank" rel="noopener noreferrer">${esc(new URL(u).hostname)}</a>`).join(", "):""}</details>`:""}</article>`}
 function draw(){$("state").textContent=D.built?"Updated "+ago(D.built):"";
  $("tabs").innerHTML=Object.entries(T).map(([k,[n,f]])=>`<button data-t="${k}" aria-pressed="${k==tab}">${n} ${D.jobs.filter(f).length}</button>`).join("");
  const[js,note]=pick();$("note").textContent=[js.length+(js.length==1?" job":" jobs")+(past()?", most recent first.":", newest first."),note].join(" ");let h="",last="";
- for(const j of js.slice(0,limit)){const d=!past()?dayOf(j.posted):j.status_at?dayOf(j.status_at):"From your application tracker";if(d!=last)h+=`<h2>${d}</h2>`;last=d;h+=card(j)}
+ for(const j of js.slice(0,limit)){const d=(tab=="applied"?"Applied ":"")+dayOf(stamp(j)).replace(/^(Today|Yesterday)/,w=>tab=="applied"?w.toLowerCase():w);if(d!=last)h+=`<h2>${d}</h2>`;last=d;h+=card(j)}
  if(js.length>limit)h+=`<button id="more">Show ${Math.min(100,js.length-limit)} more</button>`;
  if(tab=="unread")$("note").textContent+=" These postings could not be read, so check citizenship, sponsorship and experience before applying.";
  $("list").innerHTML=h||`<div class="empty">Nothing here with these filters.</div>`;
@@ -75,12 +74,12 @@ function draw(){$("state").textContent=D.built?"Updated "+ago(D.built):"";
 // Your choices live in this browser only. Applied, skipped and saved jobs keep a copy, so they stay after the posting ages out.
 let mine={},appliedKeys=[],appliedUrls=[];const read=()=>{try{const m=JSON.parse(localStorage.morningBoard||"{}");mine=m.mine||{};appliedKeys=m.applied_keys||[];appliedUrls=m.applied_urls||[]}catch{}};read();
 const dump=()=>JSON.stringify({mine,applied_keys:appliedKeys,applied_urls:appliedUrls}),store=()=>{try{localStorage.morningBoard=dump();return true}catch{return false}};
-function merge(){const ks=new Set(appliedKeys),us=new Set(appliedUrls),live=new Set();for(const j of D.jobs){live.add(j.key);j.id=j.key;const m=mine[j.key];
-  if(m){j.status=m.status;j.status_at=m.at}else if(ks.has(j.key)||us.has(j.url)||j.others.some(u=>us.has(u))){j.status="applied";j.status_at=0}else j.status=""}
- for(const[k,m]of Object.entries(mine))if(m.status&&!live.has(k))D.jobs.push({...m.job,id:k,key:k,status:m.status,status_at:m.at})}
+function merge(){const byUrl={};for(const m of Object.values(mine))if(m.job&&m.job.url&&m.status=="applied")byUrl[m.job.url]=m.at;const ks=new Set(appliedKeys),us=new Set(appliedUrls),live=new Set();for(const j of D.jobs){live.add(j.key);j.id=j.key;const m=mine[j.key];
+  if(m){j.status=m.status;j.status_at=m.at}else if(ks.has(j.key)||us.has(j.url)||byUrl[j.url]||j.others.some(u=>us.has(u))){j.status="applied";j.status_at=byUrl[j.url]||byUrl[j.others.find(u=>byUrl[u])]||0}else j.status=""}
+ for(const[k,m]of Object.entries(mine))if(m.status&&!live.has(k)&&!(m.job&&m.job.url&&D.jobs.some(j=>j.url==m.job.url||j.others.includes(m.job.url))))D.jobs.push({...m.job,id:k,key:k,status:m.status,status_at:m.at})}
 async function load(){try{const r=await fetch("data.json?t="+Math.floor(Date.now()/6e4));if(!r.ok)throw 0;D=await r.json();D.built=D.now;D.now=Date.now()/1000;merge();draw()}catch{$("state").textContent="Could not load the job list. Refresh to try again."}}
 document.addEventListener("click",async e=>{const b=e.target.closest("button");if(!b)return;
- if(b.dataset.day){day=b.dataset.day;limit=100;draw()}else if(b.dataset.t){tab=b.dataset.t;limit=100;draw()}else if(b.id=="more"){limit+=100;draw()}else if(b.id=="imp")$("file").click();
+ if(b.dataset.day){day=b.dataset.day;limit=100;draw()}else if(b.dataset.t){tab=b.dataset.t;day="";limit=100;draw()}else if(b.id=="more"){limit+=100;draw()}else if(b.id=="imp")$("file").click();
  else if(b.id=="exp"){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([dump()],{type:"application/json"}));a.download="morning-board-backup.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)}
  else if(b.dataset.id)mark(b.dataset.id,b.dataset.s)});
 const say=t=>{$("toast").textContent=t;$("toast").hidden=false;clearTimeout(timer);timer=setTimeout(()=>$("toast").hidden=true,8000)};
