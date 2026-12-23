@@ -170,6 +170,7 @@ def assess(job, cfg):
     if where == "foreign": return drop("Outside the US")
     if where == "unclear": out["flags"].append("Check location")
     hint = job.get("sponsor_hint") or ""
+    if hint.startswith("Reposted"): out["flags"].append(hint)
     if "Citizenship" in hint: return drop("US citizenship required (per Simplify)")
     sal = salary(d, job.get("salary_text"))
     if sal:
@@ -182,7 +183,7 @@ def assess(job, cfg):
     if not d:
         if "Does Not Offer" in hint: out.update(bucket="risk", sponsor="No", quote="Marked 'does not offer sponsorship' by Simplify")
         elif "Offers Sponsorship" in hint: out["sponsor"] = "Yes (per feed)"
-        elif known: out["sponsor"] = "Not stated, known H-1B sponsor"
+        elif known: out["sponsor"] = "Not checked, known H-1B sponsor"
         out["flags"].append("Could not read the posting: check citizenship, sponsorship and start date")
         return out
 
@@ -223,7 +224,7 @@ def assess(job, cfg):
          "Sponsorship": sp, "Start date": 10 if late else 5,
          "Salary and company": (8 if sal else 5) + (2 if known else 0)}
     m = re.search(r"Reposted: first listed .*$", d)
-    if m: out["flags"].append(m.group(0))
+    if m and m.group(0) not in out["flags"]: out["flags"].append(m.group(0))
     if not late: out["flags"].append("Start date not stated, verify")
     out.update(score=sum(p.values()), parts=p, have=have, gaps=gaps)
     m = re.search(r"(apply by|application deadline|applications? close[sd]?( on)?|deadline to apply)[^.\n]{0,60}", d, re.I)

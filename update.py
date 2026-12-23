@@ -176,6 +176,9 @@ def amazon():
             out.append(J("Amazon Jobs", "Amazon", x["title"], "https://www.amazon.jobs" + x["job_path"], [x.get("normalized_location") or x.get("location")], day(re.sub(r"\s+", " ", x["posted_date"]), "%B %d, %Y"),
                          desc=rules.to_text("\n".join(x.get(k) or "" for k in ("description", "basic_qualifications", "preferred_qualifications")))))
     return out
+def reposted(x):
+    t, made = float(x.get("postedTs") or 0), float(x.get("creationTs") or 0)
+    return "Reposted: first listed " + datetime.fromtimestamp(made).strftime("%b %d, %Y").replace(" 0", " ") if made and t - made > 45 * DAY else None
 def eightfold_board(host, pages=6):
     """Newest US postings on an Eightfold career site."""
     dom, name = EIGHTFOLD[host]; out = {}; cut = time.time() - CFG["keep_days"] * DAY
@@ -192,13 +195,16 @@ def eightfold_board(host, pages=6):
             old = 0
             for x in got:
                 t = float(x.get("postedTs") or x.get("t_update") or x.get("creationTs") or 0); old += t < cut
-                out[str(x["id"])] = J("Microsoft Careers" if name == "Microsoft" else "Company site", name, x.get("name") or "", f"https://{host}/careers/job/{x['id']}", x.get("standardizedLocations") or x.get("locations") or [x.get("location") or ""], t, True, ref=("eightfold", host, str(x["id"])))
+                out[str(x["id"])] = J("Microsoft Careers" if name == "Microsoft" else "Company site", name, x.get("name") or "", f"https://{host}/careers/job/{x['id']}", x.get("standardizedLocations") or x.get("locations") or [x.get("location") or ""], t, True, ref=("eightfold", host, str(x["id"])), sponsor_hint=reposted(x))
             seen = {r[0] for r in DB.q("SELECT ukey FROM urls WHERE ukey LIKE ?", f"eightfold:{host}:%")}
             want = [f"eightfold:{host}:{x['id']}" for x in got if not rules.title_ok(x.get("name") or "")]
             if len(got) < 10 or old == len(got) or (want and all(w in seen for w in want)): break
     return list(out.values())
 def eightfold_detail(host, i):
     dom, name = EIGHTFOLD[host]
+    if name == "Microsoft":      # its posting page carries the full description and is one request
+        u = f"https://{host}/careers/job/{i}"; d, _ = read_page(u)
+        if d: return J("Microsoft Careers", name, "", u, [], 0, True, desc=d, ref=("eightfold", host, i))
     try: x = fetch_json(f"https://{host}/api/pcsx/position_details?" + urlencode({"position_id": i, "domain": dom, "hl": "en"}))["data"]
     except (KeyError, urllib.error.HTTPError): x = fetch_json(f"https://{host}/api/apply/v2/jobs/{i}?" + urlencode({"domain": dom}))
     if not x.get("name"): raise Gone(i)
@@ -380,6 +386,7 @@ def ingest(jobs):
                     if j.get("desc"): up["descr"] = j["desc"]
                 elif j["exact"] and not row["exact"] and abs(j["posted"] - row["posted"]) < 2 * DAY: up.update(posted=j["posted"], exact=1)
                 if j.get("desc") and not row["descr"]: up["descr"] = j["desc"]
+                if (j.get("sponsor_hint") or "").startswith("Reposted"): up["hint"] = j["sponsor_hint"]
                 if j.get("desc") and up.get("live", row["live"]) is None: up["live"] = 1
                 if j.get("salary_text") and not row["salary_text"]: up["salary_text"] = j["salary_text"]
                 c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), i))
@@ -454,6 +461,7 @@ def run_details():
             if ((not r["descr"] or r["live"] is None) and r["tried"] < now - 600) or (r["descr"] and max(r["tried"], r["checked"], r["first_seen"]) < now - DAY)]
     rows = [r for r in rows if r["descr"] is None or json.loads(r["verdict"])["bucket"] != "filtered"]
     if rows: STATE["phase"] = f"Reading {len(rows):,} job descriptions"
+    missed = []
     def one(r):
         up = {"tried": time.time()}
         try:
@@ -462,12 +470,13 @@ def run_details():
             if j["locations"]: up["locations"] = json.dumps(j["locations"])
             if j.get("salary_text"): up["salary_text"] = j["salary_text"]
         except Gone: up.update(live=0, checked=time.time())
-        except Blocked: return      # not read, so try again next run
-        except Exception: pass
+        except Blocked as e: missed.append(str(e)); return      # not read, so try again next run
+        except Exception as e: missed.append(f"{json.loads(r['ref'])[0]} {type(e).__name__} {getattr(e, 'code', '')}")
         with DB.tx() as c:
             c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), r["id"]))
             c.execute("UPDATE jobs SET verdict=? WHERE id=?", (judge(c.execute("SELECT * FROM jobs WHERE id=?", (r["id"],)).fetchone()), r["id"]))
     with cf.ThreadPoolExecutor(8) as ex: list(ex.map(one, rows))
+    for m in sorted(set(missed)): log("description", m, missed.count(m))
 
 # Postings on other sites: read the page itself, if the site's robots.txt allows it.
 NO_READ = ("jobright.ai", "linkedin.com", "indeed.com", "glassdoor.com", "ziprecruiter.com")   # ask visitors to prove they are human, or forbid scripts
