@@ -172,7 +172,7 @@ def citizen_line(d):
 def assess(job, cfg):
     """job: title, company, locations, desc (text or ''), salary_text, sponsor_hint. Returns a dict for the page."""
     title, d = job["title"], job.get("desc") or ""
-    out = dict(track=track(title), bucket="match", reason=None, flags=[], score=None, parts={}, have=[], gaps=[], sponsor="Not stated", quote=None, salary=None, reposted=False)
+    out = dict(track=track(title), bucket="match", reason=None, flags=[], score=None, parts={}, have=[], gaps=[], sponsor="Not stated", quote=None, salary=None, reposted=False, big=is_big(norm_company(job["company"])))
     def drop(why, quote=None):
         out.update(bucket="filtered", reason=why, quote=quote); return out
     why = title_ok(title)

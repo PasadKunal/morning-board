@@ -638,7 +638,7 @@ def jobs_json():
     for r in DB.q("SELECT * FROM jobs WHERE posted>?", time.time() - CFG["keep_days"] * DAY):
         v = json.loads(r["verdict"] or "{}")
         out.append({**{k: r[k] for k in ("id", "company", "title", "url", "posted", "exact", "first_seen", "source", "live", "checked")}, "key": r["jkey"], "locations": json.loads(r["locations"]), "sources": json.loads(r["sources"]), "read": bool(r["descr"]), "others": [u for u in links.get(r["id"], []) if u != r["url"]][:8],
-                    **{k: v.get(k) for k in ("track", "bucket", "reason", "flags", "score", "parts", "have", "gaps", "sponsor", "quote", "salary", "reposted")}})
+                    **{k: v.get(k) for k in ("track", "bucket", "reason", "flags", "score", "parts", "have", "gaps", "sponsor", "quote", "salary", "reposted", "big")}})
     out.sort(key=lambda j: (-j["posted"], -j["first_seen"]))
     return {"jobs": out, "sources": [dict(r) for r in DB.q("SELECT * FROM sources ORDER BY name")], "now": time.time(), "page": PAGE}
 
