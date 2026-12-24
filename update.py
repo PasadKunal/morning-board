@@ -336,6 +336,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS more(portal TEXT, name TEXT, checked REAL DEFAULT 0, hits INT DEFAULT 0, dead INT DEFAULT 0, PRIMARY KEY(portal,name));
         CREATE TABLE IF NOT EXISTS looked(job INTEGER PRIMARY KEY, at REAL);
         CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);""")
+        if "dated" not in {r[1] for r in self.db.execute("PRAGMA table_info(jobs)")}: self.db.execute("ALTER TABLE jobs ADD COLUMN dated INT")   # 1: the posting's own page gave its date, 0: it gave none
     @contextlib.contextmanager
     def tx(self):
         with self.lock, self.db: yield self.db
@@ -385,6 +386,11 @@ def true_date(j):
     if rules.norm_company(j["company"]) in ("tiktok", "bytedance"): j["posted"] = t; j["exact"] = False
     elif t < j["posted"] - 14 * DAY: d = datetime.fromtimestamp(t); j["sponsor_hint"] = f"Reposted: first listed {d:%b} {d.day}, {d.year}"
 
+def keep_first(old, new, exact):
+    """A posting already seen with an earlier date keeps it, even if the site later shows a newer one."""
+    new = min(new, time.time())
+    return dict(posted=old, exact=0) if old and old < new - 2 * DAY else dict(posted=new, exact=int(exact))
+
 def short(l): return re.sub(r",? *(United States( of America)?|USA|US)$", "", l).lower()
 
 def ingest(jobs):
@@ -419,7 +425,7 @@ def ingest(jobs):
                 if j["source"] not in srcs: up["sources"] = json.dumps(srcs + [j["source"]])
                 closed_before = row["live"] == 0 and not hit and ref is not None and RANK.get(j["source"], 3) == 0
                 if closed_before or (row["live"] != 0 and RANK.get(j["source"], 3) < RANK.get(row["source"], 3)):   # the employer's own posting wins
-                    up.update(url=j["url"], source=j["source"], ref=json.dumps(ref) if ref else None, posted=j["posted"], exact=int(j["exact"]), live=None, tried=0)
+                    up.update(url=j["url"], source=j["source"], ref=json.dumps(ref) if ref else None, live=None, tried=0, **keep_first(row["posted"] if hit else 0, j["posted"], j["exact"]))
                     if j.get("desc"): up["descr"] = j["desc"]
                 elif j["exact"] and not row["exact"] and abs(j["posted"] - row["posted"]) < 2 * DAY: up.update(posted=j["posted"], exact=1)
                 if j.get("desc") and not row["descr"]: up["descr"] = j["desc"]
@@ -546,7 +552,7 @@ def run_details():
         up = {"tried": time.time()}
         try:
             j = detail(json.loads(r["ref"])); up.update(live=1, checked=time.time(), descr=j["desc"] or r["descr"])
-            if j["posted"]: up.update(posted=min(j["posted"], time.time()), exact=int(j["exact"]))
+            if j["posted"]: up.update(keep_first(r["posted"], j["posted"], j["exact"]), dated=1)
             if j["locations"]: up["locations"] = json.dumps(j["locations"])
             if j.get("salary_text"): up["salary_text"] = j["salary_text"]
         except Gone: up.update(live=0, checked=time.time())
@@ -593,6 +599,13 @@ def page_text(h):
     h = re.sub(r"(?is)<!--.*?-->|<(script|style|noscript|nav|header|footer|svg|form)\b.*?</\1>", " ", h)
     return rules.to_text(h)
 
+_dates = {}      # address -> the posting date its page states
+def page_date(h):
+    found = [iso(d) or day(d) for m in re.findall(r"(?is)<script[^>]*application/ld\+json[^>]*>(.*?)</script>", h) for d in re.findall(r'"datePosted"\s*:\s*"([^"]{8,40})"', m)]
+    found += [iso(d) or day(d) for d in re.findall(r"""(?i)itemprop=["']datePosted["'][^>]*content=["']([^"']{8,40})["']""", h)]
+    found = [t for t in found if t and 1.4e9 < t < time.time() + DAY]
+    return min(found) if found else None
+
 def read_page(url):
     """Returns (description, final address). The description is None when it could not be read."""
     host = urlsplit(url).netloc.lower()
@@ -606,7 +619,7 @@ def read_page(url):
     else:
         b, end = fetch(url, final=True); end = clean_url(end) or url
         if end != url and url_key(end) != url_key(url) and (ref_of(end) or re.search(r"\.(bamboohr|oraclecloud)\.com/", end)): return None, end   # a redirect to a site we can read directly
-        url = end; h = b.decode("utf-8", "replace"); d = page_text(h) if allowed(end) else ""
+        url = end; h = b.decode("utf-8", "replace"); _dates[url] = page_date(h); d = page_text(h) if allowed(end) else ""
         m = "//jobs.apple.com/" in url and re.search(r'__staticRouterHydrationData\s*=\s*JSON\.parse\(("(?:[^"\\]|\\.)*")\)', h)
         if m: d = "\n".join(rules.to_text(t) for t in texts(json.loads(json.loads(m[1]))["loaderData"].get("jobDetails"), r"^(jobSummary|description|responsibilities|(minimum|preferred|key|education)\w*(Qualifications|Experience)?|postingSupplement\w*)$"))
     real = len(d) > 500 and len(re.findall(r"(?i)responsibilit|qualification|requirement|experience|degree|skills", d)) >= 3
@@ -614,7 +627,7 @@ def read_page(url):
 
 def run_pages():
     now = time.time()
-    rows = DB.q("SELECT * FROM jobs WHERE ref IS NULL AND descr IS NULL AND (live IS NULL OR live=1) AND tried<? AND posted>? ORDER BY tried, posted DESC", now - DAY / 2, now - CFG["keep_days"] * DAY)
+    rows = DB.q("SELECT * FROM jobs WHERE ref IS NULL AND (descr IS NULL OR dated IS NULL) AND (live IS NULL OR live=1) AND tried<? AND posted>? ORDER BY descr IS NOT NULL, tried, posted DESC", now - DAY / 2, now - CFG["keep_days"] * DAY)
     rows = [r for r in rows if json.loads(r["verdict"])["bucket"] != "filtered" and not any(n in r["url"] for n in NO_READ)][:200]
     tally = {}
     def one(r):
@@ -626,6 +639,10 @@ def run_pages():
                 if ref: up["ref"] = json.dumps(ref); up["tried"] = 0; how = "moved to a company board"
                 else: d, end = read_page(end)
             if d: up.update(descr=d, live=1, checked=time.time()); how = "read"
+            t = _dates.get(end)
+            if d or r["descr"]:
+                up["dated"] = int(bool(t) and t < r["posted"] + 3 * DAY)
+                if t and t < r["posted"] - 2 * DAY: up.update(posted=t, exact=0)
             if end != r["url"] and (ref_of(end) or urlsplit(r["url"]).netloc in SHORT): up["url"] = end
         except Gone: up.update(live=0, checked=time.time()); how = "closed"
         except Blocked: return
@@ -694,7 +711,7 @@ def run_originals():
             if own and own[0] != r["id"]:      # already listed from the employer's site, so keep one entry
                 c.execute("UPDATE urls SET job=? WHERE job=?", (own[0], r["id"])); c.execute("DELETE FROM jobs WHERE id=?", (r["id"],)); tally["merged"] = tally.get("merged", 0) + 1; return
             up = dict(url=j["url"], descr=j["desc"], live=1, checked=time.time(), ref=json.dumps(j["ref"]) if j.get("ref") else None, source=j["source"], sources=json.dumps([j["source"]] + [x for x in json.loads(r["sources"]) if x != j["source"]]))
-            if j["posted"]: up.update(posted=min(j["posted"], time.time()), exact=int(j["exact"]))
+            if j["posted"]: up.update(keep_first(r["posted"], j["posted"], j["exact"]), dated=1)
             if j.get("salary_text"): up["salary_text"] = j["salary_text"]
             c.execute("UPDATE jobs SET " + ",".join(k + "=?" for k in up) + " WHERE id=?", (*up.values(), r["id"]))
             c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", (uk, r["id"], j["url"]))
@@ -719,12 +736,15 @@ def cycle(force=False):
     prune(); STATE.update(phase="", last=time.time()); log(f"pass finished, {n} new"); return n
 
 # ---------- page ----------
+def dated(r):
+    """Whether the employer's own site gave the posting date, rather than only a job list."""
+    return bool(r["dated"] or RANK.get(r["source"], 3) == 0 or r["source"] == "TikTok Careers" or "lifeattiktok.com" in r["url"] or (r["ref"] and r["descr"] and r["checked"]))
 def jobs_json():
     out, links = [], {}
     for u in DB.q("SELECT job,url FROM urls"): links.setdefault(u["job"], []).append(u["url"])
     for r in DB.q("SELECT * FROM jobs WHERE posted>?", time.time() - CFG["keep_days"] * DAY):
         v = json.loads(r["verdict"] or "{}")
-        out.append({**{k: r[k] for k in ("id", "company", "title", "url", "posted", "exact", "first_seen", "source", "live", "checked")}, "key": r["jkey"], "doc": doc_id(r) if r["descr"] and v.get("bucket") != "filtered" else None, "locations": json.loads(r["locations"]), "sources": json.loads(r["sources"]), "read": bool(r["descr"]), "others": [u for u in links.get(r["id"], []) if u != r["url"]][:8],
+        out.append({**{k: r[k] for k in ("id", "company", "title", "url", "posted", "exact", "first_seen", "source", "live", "checked")}, "key": r["jkey"], "dated": dated(r), "doc": doc_id(r) if r["descr"] and v.get("bucket") != "filtered" else None, "locations": json.loads(r["locations"]), "sources": json.loads(r["sources"]), "read": bool(r["descr"]), "others": [u for u in links.get(r["id"], []) if u != r["url"]][:8],
                     **{k: v.get(k) for k in ("track", "bucket", "reason", "flags", "score", "parts", "have", "gaps", "sponsor", "quote", "salary", "reposted", "big")}})
     out.sort(key=lambda j: (-j["posted"], -j["first_seen"]))
     return {"jobs": out, "sources": [dict(r) for r in DB.q("SELECT * FROM sources ORDER BY name")], "now": time.time(), "page": PAGE}
