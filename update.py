@@ -371,6 +371,20 @@ def judge(row):
     if h and 14 * DAY < row["posted"] - h[0][0] < 300 * DAY: j["first_listed"] = h[0][0]
     v = rules.assess(j, CFG); v["rv"] = RULES_VERSION; return json.dumps(v)
 
+# Lists show reposts as new. TikTok's job numbers and Jobright's links carry the date the job was first created.
+def created(url):
+    m = re.search(r"(?:lifeattiktok\.com|(?:careers|jobs)\.(?:tiktok|bytedance)\.com)/(?:\w+/)*?(\d{19})\b", url or "")
+    t = int(m[1]) >> 32 if m else None
+    if not m:
+        m = re.search(r"jobright\.ai/jobs/info/([0-9a-f]{8})[0-9a-f]{16}\b", url or ""); t = int(m[1], 16) if m else None
+    return t if t and 1.5e9 < t <= time.time() else None
+def true_date(j):
+    """TikTok and ByteDance keep relisting the same jobs, so their first date is the posting date. Elsewhere an old job relisted is labelled a repost."""
+    t = created(j["url"])
+    if not t or not j["posted"] or t > j["posted"] - 2 * DAY: return
+    if rules.norm_company(j["company"]) in ("tiktok", "bytedance"): j["posted"] = t; j["exact"] = False
+    elif t < j["posted"] - 14 * DAY: d = datetime.fromtimestamp(t); j["sponsor_hint"] = f"Reposted: first listed {d:%b} {d.day}, {d.year}"
+
 def short(l): return re.sub(r",? *(United States( of America)?|USA|US)$", "", l).lower()
 
 def ingest(jobs):
@@ -379,7 +393,7 @@ def ingest(jobs):
     with DB.tx() as c:
         for j in jobs:
             if not (j["url"] and j["company"] and j["title"] and j["posted"]) or rules.title_ok(j["title"]): continue
-            j["posted"] = min(j["posted"], now)
+            j["posted"] = min(j["posted"], now); true_date(j)
             if rules.us_check(j["locations"]) != "foreign": note(c, hist_key(j["company"], j["title"], j["url"]), j["posted"])
             if j["posted"] < cut: continue
             uk, jk = url_key(j["url"]), rules.norm_company(j["company"]) + "|" + rules.norm_title(j["title"])
@@ -636,7 +650,7 @@ def tiktok(title):
                                {"User-Agent": UA, "Content-Type": "application/json", "website-path": "tiktok"})
     with urllib.request.urlopen(q, timeout=30, context=SSL) as r: d = json.loads(r.read())
     time.sleep(0.5)
-    return [J("TikTok Careers", "TikTok", x["title"], f"https://lifeattiktok.com/search/{x['id']}", [(x.get("city_info") or {}).get("en_name") or ""], None, desc="\n".join(rules.to_text(x.get(k)) for k in ("description", "requirement") if x.get(k)))
+    return [J("TikTok Careers", "TikTok", x["title"], f"https://lifeattiktok.com/search/{x['id']}", [(x.get("city_info") or {}).get("en_name") or ""], created(f"https://lifeattiktok.com/search/{x['id']}"), True, desc="\n".join(rules.to_text(x.get(k)) for k in ("description", "requirement") if x.get(k)))
             for x in (d.get("data") or {}).get("job_post_list") or []]
 
 def run_originals():
@@ -738,6 +752,13 @@ def main():
             k = url_key(r["url"])
             if k in seen: c.execute("UPDATE urls SET job=? WHERE job=?", (seen[k], r["id"])); c.execute("DELETE FROM jobs WHERE id=?", (r["id"],))
             else: seen[k] = r["id"]; c.execute("INSERT OR REPLACE INTO urls VALUES(?,?,?)", (k, r["id"], r["url"]))
+    with DB.tx() as c:      # jobs stored before their real date was known
+        links = {}
+        for u in c.execute("SELECT job,url FROM urls").fetchall(): links.setdefault(u["job"], []).append(u["url"])
+        for r in c.execute("SELECT id,company,url,posted FROM jobs").fetchall():
+            if rules.norm_company(r["company"]) not in ("tiktok", "bytedance"): continue
+            t = min([x for x in map(created, [r["url"]] + links.get(r["id"], [])) if x] or [r["posted"]])
+            if t < r["posted"] - 2 * DAY: c.execute("UPDATE jobs SET posted=?, exact=0 WHERE id=?", (t, r["id"]))
     rejudge_all(); cycle(force=a.all)
     site = HOME / "site"; site.mkdir(exist_ok=True); d = jobs_json()
     write_docs(site); (site / "data.json").write_text(json.dumps(d, separators=(",", ":"))); (site / "index.html").write_text((HOME / "page.html").read_text().replace("__PAGE__", PAGE))
